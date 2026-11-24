@@ -225,6 +225,32 @@ const STARTUP_PAYOUT := 8           # this many times the grant
 const TAKEOVER_CHANCE := 0.04       # a month, empty company halls get an offer from a cloud company (x investor appetite)
 const TAKEOVER_INVESTMENT := 0.5    # ...which invests this share of a new data centre's investment (the halls are there)
 const LETTER_LOG_MAX := 200         # the Records window keeps this many letters (the oldest answered ones go first)
+# --- Residents' reactions (simulation.gd, Residents' reactions; words in residents.gd) ---
+# Build something people mind (or like) near homes, or answer a company's letter,
+# and residents say so: a card with what they say, and a happiness part
+# "decisions" that fades away over REACTION_MONTHS. Effects are in appeal points
+# (3 appeal points = 100% happiness, so 0.06 is 2%).
+const REACTIONS := {
+	# Built near homes (neighbours speak):
+	"industry": -0.03, "coal": -0.06, "gas": -0.03, "nuclear": -0.06, "rubbish": -0.05,
+	"airport": -0.06, "motorway": -0.03, "stadium": -0.02,
+	"data_centre": -0.04, "chip_factory": -0.06, "launch_site": -0.06, "gigafactory": -0.02, "campus": -0.02,
+	"park": 0.02, "school": 0.03, "hospital": 0.03, "police": 0.015, "fire": 0.015, "library": 0.015,
+	"transport": 0.015,
+	# Bulldozed near homes (the effect is worked out from what went):
+	"lost_good": 0.0, "gone_bad": 0.0,
+	# Answers to letters (the whole town speaks):
+	"no_jobs": -0.03, "no_relief": 0.02, "no_shrug": 0.0, "power_yes": -0.03, "power_no": 0.02,
+	"musk_gave_in": -0.04, "musk_stood_firm": 0.03, "takeover": -0.02,
+}
+const REACTION_JOBS_BONUS := 0.03   # a company project's neighbours mind less when people need jobs
+const REACTION_RADIUS := 5          # tiles: who counts as a neighbour
+const REACTION_MIN_PEOPLE := 20     # nobody speaks up unless at least this many live that close...
+const REACTION_FULL_PEOPLE := 300   # ...and the full effect needs this many (fewer: down to a third)
+const REACTION_MONTHS := 12         # a reaction fades away over this many months
+const REACTION_MAX := 0.12          # all reactions together move happiness by at most this (4%)
+const REACTION_COOLDOWN := 6        # months before the same thing near the same place gets another reaction
+const REACTION_LOG_MAX := 60        # the Records window keeps this many
 # Data centres: Amazon, Microsoft or Google write from DC_POP people once a Tech
 # zone has open land for the smallest; you pick a size, then drag out its site
 # in the Tech zone within DC_PLACE_MONTHS. Power and water in the same units as

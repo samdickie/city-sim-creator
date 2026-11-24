@@ -53,6 +53,7 @@ const COMPLAINTS := {
 	"bills": ["electricity bills up: big tech is straining the grid", "build more power, or turn down the next power-hungry project"],
 	"cost": ["homes priced out of reach: big tech salaries push prices up", "zone more homes (denser) near the campus, or turn down the next big employer"],
 	"fairness": ["firms in the Tech zone pay less tax than everyone else", "raise the Tech zone's tax in the City panel, or keep the zone small"],
+	"decisions": ["upset by your recent decisions", "it fades within a year; parks, schools and services near homes win people back"],
 }
 # The parts businesses weigh too. The rest (jobs, housing, power and water at
 # home) only residents feel, so they don't put shops and industry off.
@@ -108,6 +109,11 @@ var happiness := 2.0 / 3.0
 # What happiness is made of, in appeal points: part name -> amount (below 0 = a
 # complaint). Names: taxes, services, leisure, rubbish, jobs, housing, power, water, pollution, fairness.
 var happiness_parts := {}
+# What residents said about the mayor's decisions (see Residents' reactions):
+# {id, key, month, tile, effect, headline, about, quotes, people}, oldest first.
+var reactions: Array[Dictionary] = []
+var reaction_count := 0
+var new_reactions: Array[int] = []    # made since the game last showed one
 var power_used := 0                   # zone levels currently built
 # How many more residents / shop jobs / industry jobs the town wants.
 # Negative means too many already.
@@ -252,6 +258,9 @@ func reset(level: int = Settings.DEFAULT_DIFFICULTY) -> void:
 	letters.clear()
 	startups.clear()
 	letter_log.clear()
+	reactions.clear()
+	reaction_count = 0
+	new_reactions.clear()
 	empty_sites.clear()
 	golden_gate.clear()
 	deals.clear()
@@ -1152,8 +1161,10 @@ func _update_letters() -> void:
 			_log_answer(int(letter.get("id", -1)), "lapsed")
 			if String(letter.get("kind", "")) == "more_power":
 				news.append(_refuse_more_power(int(letter.get("deal", -1))))
+				_react_to_answer(letter, false)
 			elif String(letter.get("kind", "")) == "musk_threat":
 				news.append(_musk_kept_tax())
+				_react_to_answer(letter, false)
 			else:
 				news.append(Companies.expired_news(letter))
 			_change_appetite(-Settings.APPETITE_NO)
@@ -1358,6 +1369,7 @@ func answer_letter(id: int, yes: bool, choice: int = 0) -> Dictionary:
 		letters.erase(letter)
 		_log_answer(id, "no")
 		_change_appetite(-Settings.APPETITE_NO)
+		_react_to_answer(letter, false)
 		if String(letter.get("kind", "")) == "more_power":
 			return {"ok": true, "text": _refuse_more_power(int(letter.get("deal", -1)))}
 		if String(letter.get("kind", "")) == "musk_threat":
@@ -1391,6 +1403,7 @@ func answer_letter(id: int, yes: bool, choice: int = 0) -> Dictionary:
 		var rate: float = letter.get("rate", tech_tax_rate)
 		tech_tax_rate = minf(tech_tax_rate, rate)
 		_log_answer(id, "yes", "Put the Tech zone tax back to %d%%" % roundi(rate * 100.0))
+		_react_to_answer(letter, true)
 		_change_appetite(Settings.APPETITE_YES)
 		_update_demand()
 		return {"ok": true, "text": "The Tech zone tax is back to %d%%. Elon posts a thumbs-up emoji." % roundi(tech_tax_rate * 100.0)}
@@ -1418,12 +1431,16 @@ func answer_letter(id: int, yes: bool, choice: int = 0) -> Dictionary:
 		_value_dirty = true
 		layout_version += 1
 		recount()
+		var hall_tiles: Array[int] = []
+		hall_tiles.assign(spots)
+		_react_near("takeover", float(Settings.REACTIONS["takeover"]), hall_tiles, "data centre", company)
 		return {"ok": true, "text": "%s is moving into the empty halls: a %s data centre, open as soon as it has power." % [
 			company, String(scale["name"]).to_lower()]}
 	if kind == "more_power":
 		var dk := deal_by_id(int(letter.get("deal", -1)))
 		letters.erase(letter)
 		_log_answer(id, "yes", "Gave it more power")
+		_react_to_answer(letter, true)
 		if dk < 0:
 			return {"ok": true, "text": "OpenAI has gone already."}
 		var deal: Dictionary = deals[dk]
@@ -2057,6 +2074,20 @@ func _load_letters(data: Dictionary) -> void:
 					"founded": int(s.get("founded", 0)), "status": String(s.get("status", "going")),
 					"ended": int(s.get("ended", -1)), "tax": float(s.get("tax", 0.0)),
 					"payout": int(s.get("payout", 0)), "best": int(s.get("best", 1))})
+	# (Older saves: nobody has said anything yet.)
+	reactions.clear()
+	new_reactions.clear()
+	for item in data.get("reactions", []):
+		if typeof(item) == TYPE_DICTIONARY:
+			var r: Dictionary = item
+			var said: Array[String] = []
+			for q in r.get("quotes", []):
+				said.append(String(q))
+			reactions.append({"id": int(r.get("id", 0)), "key": String(r.get("key", "")),
+				"month": int(r.get("month", 0)), "tile": int(r.get("tile", -1)),
+				"effect": float(r.get("effect", 0.0)), "headline": String(r.get("headline", "")),
+				"about": String(r.get("about", "")), "quotes": said, "people": int(r.get("people", 0))})
+	reaction_count = int(data.get("reaction_count", reactions.size()))
 	# (Older saves: no log; the letters still waiting start it.)
 	letter_log.clear()
 	for item in data.get("letter_log", []):
@@ -3665,6 +3696,8 @@ func _measure_happiness() -> void:
 	parts["cost"] = -campus_price_rise() / Settings.COST_MAX_RISE * Settings.COST_EFFECT
 	# Fairness: residents resent a Tech zone paying far less tax than they do.
 	parts["fairness"] = -tech_unfairness() * Settings.TECH_FAIRNESS_EFFECT
+	# Decisions: what residents made of what the mayor built or agreed lately.
+	parts["decisions"] = decisions_feeling()
 	happiness_parts = parts
 	happiness = (clampf(1.0 + _sum_parts(parts.keys()), -1.0, 2.0) + 1.0) / 3.0
 
@@ -3675,6 +3708,250 @@ func _sum_parts(names: Array) -> float:
 		var v: float = happiness_parts.get(key, 0.0)
 		total += v
 	return total
+
+
+# --- Residents' reactions ---
+# Build something people mind (or like) near homes, bulldoze it, or answer a
+# company's letter, and residents say so: a reaction with a few quotes
+# (Residents, residents.gd) and an effect on happiness (Settings.REACTIONS,
+# the part "decisions") that fades over REACTION_MONTHS. Only real neighbours
+# speak about buildings: at least REACTION_MIN_PEOPLE living within
+# REACTION_RADIUS tiles. The same thing near the same place isn't said twice
+# within REACTION_COOLDOWN months, so dragging out a zone in pieces is one reaction.
+
+const REACTION_TILES := {Tile.INDUSTRY: "industry", Tile.POWER_PLANT: "coal", Tile.GAS: "gas",
+	Tile.NUCLEAR: "nuclear", Tile.LANDFILL: "rubbish", Tile.INCINERATOR: "rubbish",
+	Tile.AIRPORT: "airport", Tile.STADIUM: "stadium",
+	Tile.DATA_CENTRE: "data_centre", Tile.AI_DATA_CENTRE: "data_centre", Tile.CHIP_FACTORY: "chip_factory",
+	Tile.LAUNCH_SITE: "launch_site", Tile.GIGAFACTORY: "gigafactory", Tile.TECH_CAMPUS: "campus",
+	Tile.PARK: "park", Tile.WOODLAND: "park",
+	Tile.SCHOOL: "school", Tile.COLLEGE: "school", Tile.UNIVERSITY: "school",
+	Tile.HOSPITAL: "hospital", Tile.CLINIC: "hospital", Tile.POLICE: "police", Tile.POLICE_OFFICE: "police",
+	Tile.FIRE: "fire", Tile.FIRE_SMALL: "fire", Tile.LIBRARY: "library", Tile.MUSEUM: "library",
+	Tile.STATION: "transport", Tile.BUS_DEPOT: "transport"}
+const PROJECT_REACTIONS := ["data_centre", "chip_factory", "launch_site", "gigafactory", "campus"]
+
+
+func reaction_key(i: int) -> String:
+	# What residents would talk about on this tile ("" for nothing).
+	if tiles[i] == Tile.ROAD:
+		return "motorway" if road_kind[i] == Settings.MOTORWAY else ""
+	var key: String = REACTION_TILES.get(tiles[i], "")
+	return key
+
+
+func _reaction_name(t: int) -> String:
+	# "coal power plant", "industrial zone", "school": the thing, in lower case.
+	match t:
+		Tile.INDUSTRY:
+			return "industrial zone"
+		Tile.PARK:
+			return "park"
+		Tile.ROAD:
+			return "motorway"
+	var n: String = service_name(t) if is_service(t) else building_name(t)
+	return n.to_lower() if n != "" else "building"
+
+
+func people_near(spots: Array[int], r: int) -> int:
+	# Residents living within r tiles of any of these tiles (counted once each).
+	var seen := {}
+	var n := 0
+	for i: int in spots:
+		var cx := i % w
+		var cy := i / w
+		for y in range(maxi(cy - r, 0), mini(cy + r, h - 1) + 1):
+			for x in range(maxi(cx - r, 0), mini(cx + r, w - 1) + 1):
+				var j := y * w + x
+				if tiles[j] == Tile.HOMES and levels[j] > 0 and not seen.has(j):
+					seen[j] = true
+					n += units(j)
+	return n
+
+
+func react_to_drag(spots: Array[int], before: Array[int]) -> int:
+	# A drag changed these tiles (before: what each was). If it built or
+	# bulldozed something neighbours mind or like, they react. Returns the
+	# reaction's id, or -1 if nobody said anything.
+	for k: int in spots.size():
+		var i := spots[k]
+		var was := before[k] if k < before.size() else Tile.EMPTY
+		var key := reaction_key(i)
+		if key != "" and (was != tiles[i] or key == "motorway"):
+			var effect: float = Settings.REACTIONS.get(key, 0.0)
+			if key in PROJECT_REACTIONS and population >= Settings.JOBS_START_POP \
+					and unemployment() > Settings.JOBS_SLACK:
+				effect += Settings.REACTION_JOBS_BONUS
+			return _react_near(key, effect, spots, _reaction_name(tiles[i]), "")
+	# Bulldozed: losing something people liked hurts; losing something they hated is a relief.
+	for k: int in spots.size():
+		var i := spots[k]
+		if tiles[i] != Tile.EMPTY or k >= before.size():
+			continue
+		var gone: String = REACTION_TILES.get(before[k], "")
+		if gone == "" or gone in PROJECT_REACTIONS:
+			continue
+		var was_effect: float = Settings.REACTIONS.get(gone, 0.0)
+		if was_effect > 0.0:
+			return _react_near("lost_good", -was_effect * 1.5, spots, _reaction_name(before[k]), "")
+		if was_effect < 0.0:
+			return _react_near("gone_bad", -was_effect * 0.5, spots, _reaction_name(before[k]), "")
+	return -1
+
+
+func _react_near(key: String, effect: float, spots: Array[int], what: String, company: String) -> int:
+	# Neighbours of these tiles react, if enough live close by.
+	if spots.is_empty():
+		return -1
+	var people := people_near(spots, Settings.REACTION_RADIUS)
+	if people < Settings.REACTION_MIN_PEOPLE:
+		return -1
+	var tile := spots[spots.size() / 2]
+	for r: Dictionary in reactions:
+		var t: int = r["tile"]
+		if String(r["key"]) == key and month - int(r["month"]) < Settings.REACTION_COOLDOWN and t >= 0 \
+				and maxi(absi(t % w - tile % w), absi(t / w - tile / w)) <= Settings.REACTION_RADIUS * 2:
+			return -1
+	var share := clampf(float(people) / Settings.REACTION_FULL_PEOPLE, 1.0 / 3.0, 1.0)
+	return _add_reaction(key, effect * share, tile, people, what, company)
+
+
+func _react_to_answer(letter: Dictionary, yes: bool) -> void:
+	# The whole town's view of an answer to a company (or of letting it lapse).
+	if population < Settings.REACTION_MIN_PEOPLE:
+		return
+	var kind := String(letter.get("kind", ""))
+	var company := String(letter.get("company", ""))
+	var key := ""
+	if Settings.PROJECTS.has(kind) and not yes:
+		if population >= Settings.JOBS_START_POP and unemployment() > Settings.JOBS_SLACK:
+			key = "no_jobs"
+		elif kind in ["data_centre", "ai_data_centre", "chip_factory", "launch_site"]:
+			key = "no_relief"
+		else:
+			key = "no_shrug"
+	elif kind == "more_power":
+		key = "power_yes" if yes else "power_no"
+	elif kind == "musk_threat":
+		key = "musk_gave_in" if yes else "musk_stood_firm"
+	if key != "":
+		var effect: float = Settings.REACTIONS.get(key, 0.0)
+		_add_reaction(key, effect, -1, population, "", company)
+
+
+func _add_reaction(key: String, effect: float, tile: int, people: int, what: String, company: String) -> int:
+	reaction_count += 1
+	var seed := absi(hash("%s %d %d" % [key, tile, month + reaction_count]))
+	reactions.append({"id": reaction_count, "key": key, "month": month, "tile": tile, "effect": effect,
+		"headline": Residents.headline(key, what, company), "about": Residents.about(key, what, company),
+		"quotes": Residents.quotes(key, seed, what, company), "people": people})
+	while reactions.size() > Settings.REACTION_LOG_MAX:
+		reactions.pop_front()
+	new_reactions.append(reaction_count)
+	_refresh_decisions()
+	return reaction_count
+
+
+func drop_reaction(id: int) -> void:
+	# Undo took the building away again, so nobody said anything after all.
+	for k: int in reactions.size():
+		if int(reactions[k]["id"]) == id:
+			reactions.remove_at(k)
+			break
+	new_reactions.erase(id)
+	_refresh_decisions()
+
+
+func reaction_by_id(id: int) -> Dictionary:
+	for r: Dictionary in reactions:
+		if int(r["id"]) == id:
+			return r
+	return {}
+
+
+func reaction_now(r: Dictionary) -> float:
+	# What a reaction still does to happiness, in appeal points: all of it at
+	# first, fading to nothing over REACTION_MONTHS.
+	var age := month - int(r["month"])
+	if age >= Settings.REACTION_MONTHS or age < 0:
+		return 0.0
+	return float(r["effect"]) * (1.0 - float(age) / Settings.REACTION_MONTHS)
+
+
+func decisions_feeling() -> float:
+	var total := 0.0
+	for r: Dictionary in reactions:
+		total += reaction_now(r)
+	return clampf(total, -Settings.REACTION_MAX, Settings.REACTION_MAX)
+
+
+func worst_reaction() -> Dictionary:
+	# The reaction still costing the most happiness ({} if none does).
+	var worst := {}
+	var low := 0.0
+	for r: Dictionary in reactions:
+		var v := reaction_now(r)
+		if v < low:
+			low = v
+			worst = r
+	return worst
+
+
+func _refresh_decisions() -> void:
+	# A reaction changes happiness straight away, not only next month.
+	if happiness_parts.is_empty():
+		return
+	happiness_parts["decisions"] = decisions_feeling()
+	happiness = (clampf(1.0 + _sum_parts(happiness_parts.keys()), -1.0, 2.0) + 1.0) / 3.0
+
+
+func local_view(letter: Dictionary) -> String:
+	# What locals would make of saying yes, for the letter card ("" if nothing to say).
+	var kind := String(letter.get("kind", ""))
+	var lines: Array[String] = []
+	var out_of_work := population >= Settings.JOBS_START_POP and unemployment() > Settings.JOBS_SLACK
+	if Settings.PROJECTS.has(kind):
+		var near := _people_near_tech_zone()
+		match kind:
+			"data_centre", "ai_data_centre":
+				lines.append("neighbours dread the hum")
+				var small: Dictionary = (Settings.PROJECTS[kind]["scales"] as Array)[0]
+				if power_supply - power_used < int(small["power"]):
+					lines[0] += ", and power is tight, so bills would rise"
+			"chip_factory":
+				lines.append("neighbours will object to the fumes")
+			"launch_site":
+				lines.append("anyone near the coast will hear every launch")
+			"gigafactory":
+				lines.append("people like the jobs but not the lorries")
+			"campus":
+				lines.append("renters fear prices going up" if housing_shortage() > 0.0 else "most like the jobs; renters worry about prices")
+		if out_of_work:
+			lines.append("with people out of work, saying no would be unpopular")
+		var text := "What locals think:"
+		for line: String in lines:
+			text += " %s%s." % [line.left(1).to_upper(), line.substr(1)]
+		if near >= Settings.REACTION_MIN_PEOPLE:
+			text += " About %d people live close to your Tech zone." % near
+		return text
+	match kind:
+		"more_power":
+			return "What locals think: more power for the robots means higher bills for them. Saying no pleases them."
+		"musk_threat":
+			return "What locals think: giving in would look unfair. Standing firm pleases them."
+		"takeover":
+			return "What locals think: the halls' neighbours will hear the hum again."
+	return ""
+
+
+func _people_near_tech_zone() -> int:
+	var zone: Array[int] = []
+	for i in w * h:
+		if district[i] == Settings.TECH_ZONE and water[i] == 0:
+			zone.append(i)
+	if zone.size() > 2000:
+		return 0      # (a huge zone: not worth the count)
+	return people_near(zone, Settings.REACTION_RADIUS)
 
 
 func unemployment() -> float:
@@ -3730,6 +4007,10 @@ func unhappy_reasons(count: int = 2) -> Array[String]:
 func complaint_text(key: String) -> String:
 	var entry: Array = COMPLAINTS.get(key, ["", ""])
 	var text: String = entry[0]
+	if key == "decisions":
+		var worst := worst_reaction()
+		if not worst.is_empty():
+			text += ", like %s" % String(worst.get("about", ""))
 	return text
 
 
@@ -4500,6 +4781,8 @@ func to_save() -> Dictionary:
 		"letters": letters.duplicate(true),
 		"startups": startups.duplicate(true),
 		"letter_log": letter_log.duplicate(true),
+		"reactions": reactions.duplicate(true),
+		"reaction_count": reaction_count,
 		"golden_gate": golden_gate.duplicate(),
 		"reclaimed": _reclaimed_list(),
 		"empty_sites": empty_sites.duplicate(true),

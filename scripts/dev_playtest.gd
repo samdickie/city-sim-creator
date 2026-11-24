@@ -132,6 +132,7 @@ func _run() -> void:
 	await _road_types()
 	await _bridges()
 	await _reclaim()
+	await _reactions()
 	await _services()
 	await _feedback_fixes()
 	await _tech_zone()
@@ -3453,6 +3454,145 @@ func _reclaim() -> void:
 	check(water[far_i] == 1 and sim.reclaimed_tiles() == 0 and absf(world.height_at(world.tile_centre(far).x,
 		world.tile_centre(far).y)) > 0.5 and world.height_at(world.tile_centre(far).x, world.tile_centre(far).y) < 0.0,
 		"reclaim: a new city has the map's own coast again")
+
+
+func _reactions() -> void:
+	# Residents' reactions (Nov 2026): a coal plant built next to homes with the
+	# mouse gets the neighbours talking (a card, happiness down); undo takes it
+	# back; the same again close by isn't said twice; a park pleases, knocking it
+	# down upsets; far from homes nobody speaks; it fades; a letter card says what
+	# locals think and turning a company down gets the town's view; Records lists
+	# them; a save keeps them and an old save has none.
+	var T := Simulation.Tile
+	await _open_new_city_from_menu()
+	await _key(KEY_1)
+	await _key(KEY_ENTER)
+	await _wait(0.2)
+	game.call("_set_speed", 0)
+	var o := _find_land(22, 14)
+	check(o.x >= 0, "reactions: flat land for a street at %s" % o)
+	if o.x < 0:
+		return
+	sim.money = 500000
+	_place("road", o + Vector2i(0, 4), o + Vector2i(21, 4))
+	_place("homes_0", o + Vector2i(0, 2), o + Vector2i(7, 3))
+	_place("homes_0", o + Vector2i(0, 5), o + Vector2i(7, 6))
+	for y: int in range(o.y, o.y + 8):
+		for x: int in range(o.x, o.x + 8):
+			if sim.tiles[y * sim.w + x] == T.HOMES:
+				sim.levels[y * sim.w + x] = 2
+	sim.recount()
+	sim.new_reactions.clear()
+	check(sim.reactions.is_empty() and float(sim.happiness_parts.get("decisions", 0.0)) == 0.0,
+		"reactions: zoning homes says nothing (%d people)" % sim.population)
+	game.set("_buildings_dirty", true)
+	game.call("_refresh_hud")
+	# A coal plant beside them, with the mouse.
+	var coal := o + Vector2i(10, 2)
+	var happy0: float = sim.happiness
+	await _look_at(o + Vector2i(8, 4), PLAY_DISTANCE * 0.6, -40.0, 42.0, [coal])
+	await _pick_item("power", "coal")
+	await _drag(_screen_of(coal), _screen_of(coal))
+	await _frames(3)
+	var card: PanelContainer = hud.get("_reaction_card")
+	var title: Label = hud.get("_reaction_title")
+	var said: Dictionary = sim.reactions.back() if not sim.reactions.is_empty() else {}
+	check(sim.tiles[coal.y * sim.w + coal.x] == T.POWER_PLANT and String(said.get("key", "")) == "coal"
+		and float(said.get("effect", 0.0)) < 0.0 and (said.get("quotes", []) as Array).size() == 2,
+		"reactions: the neighbours speak up about a coal plant next door (%s)" % [said.get("quotes", [])])
+	# (This street has no power or water, so happiness may already be at 0%: check the part.)
+	check(card.visible and title.text.contains("coal power plant") and sim.happiness <= happy0
+		and is_equal_approx(float(sim.happiness_parts.get("decisions", 0.0)), sim.reaction_now(said)),
+		"reactions: the card shows it (%s) and happiness counts it at once (decisions %.3f)" % [title.text,
+		float(sim.happiness_parts.get("decisions", 0.0))])
+	hud.call("set_build_open", false)
+	await _shot("p61_reaction_card")
+	# Undo: the plant goes, and so does what they said.
+	await _key(KEY_Z, true)
+	await _frames(3)
+	check(sim.reactions.is_empty() and not card.visible and is_equal_approx(sim.happiness, happy0),
+		"reactions: undo takes the plant and the reaction back")
+	await _pick_item("power", "coal")
+	await _drag(_screen_of(coal), _screen_of(coal))
+	await _frames(2)
+	var after_one: int = sim.reactions.size()
+	await _drag(_screen_of(coal + Vector2i(2, 0)), _screen_of(coal + Vector2i(2, 0)))
+	await _frames(2)
+	check(after_one == 1 and sim.reactions.size() == 1 and sim.tiles[coal.y * sim.w + coal.x + 2] == T.POWER_PLANT,
+		"reactions: a second coal plant beside the first isn't said twice")
+	# Something they like, then knocking it down.
+	var park := o + Vector2i(3, 8)
+	await _pick_item("leisure", "park")
+	await _drag(_screen_of(park), _screen_of(park))
+	await _frames(2)
+	said = sim.reactions.back()
+	check(String(said["key"]) == "park" and float(said["effect"]) > 0.0 and hud.call("reaction_shown"),
+		"reactions: a park by the homes pleases them (%s)" % [said["quotes"]])
+	await _pick_item("roads", "bulldoze")
+	await _drag(_screen_of(park), _screen_of(park))
+	await _frames(2)
+	said = sim.reactions.back()
+	check(String(said["key"]) == "lost_good" and float(said["effect"]) < 0.0 and String(said["headline"]).contains("park"),
+		"reactions: knocking the park down upsets them (%s)" % said["headline"])
+	# Far from any homes: nobody to complain.
+	var count: int = sim.reactions.size()
+	_place("landfill", o + Vector2i(20, 12))
+	check(sim.tiles[(o.y + 12) * sim.w + o.x + 20] == T.LANDFILL and sim.reactions.size() == count,
+		"reactions: a landfill far from homes says nothing")
+	# What they said fades.
+	var first: Dictionary = sim.reactions[0]
+	var full: float = sim.reaction_now(first)
+	sim.month += Settings.REACTION_MONTHS / 2
+	sim.recount()
+	var half: float = sim.reaction_now(first)
+	sim.month += Settings.REACTION_MONTHS
+	sim.recount()
+	check(absf(half - full * 0.5) < 0.001 and sim.reaction_now(first) == 0.0
+		and float(sim.happiness_parts.get("decisions", 0.0)) == 0.0,
+		"reactions: fade to half in %d months and to nothing in %d" % [Settings.REACTION_MONTHS / 2, Settings.REACTION_MONTHS])
+	# A company's letter: what locals think, and the town's view of a no.
+	var letter := Companies.project_letter("gigafactory", RandomNumberGenerator.new(), [])
+	var id: int = sim.call("_send_letter", letter)
+	hud.open_letter(id)
+	await _wait(0.3)
+	var locals: Label = hud.get("_letter_locals")
+	check(locals.visible and locals.text.begins_with("What locals think"),
+		"reactions: the letter card says what locals think (%s)" % locals.text)
+	await _shot("p62_reaction_letter")
+	var no := _find_button(hud.letter_panel, "No thanks")
+	check(no != null, "reactions: the letter has a No thanks button")
+	if no != null:
+		await _click(no)
+	said = sim.reactions.back()
+	check(String(said["key"]).begins_with("no_") and String(said["headline"]).contains(String(letter["company"]))
+		and int(said["tile"]) == -1 and card.visible,
+		"reactions: turning down %s gets the town's view (%s: %s)" % [letter["company"], said["key"], said["quotes"]])
+	# Records lists them, from the City panel.
+	game.call("_refresh_hud")
+	var button: Button = hud.get("_reactions_button")
+	check(button.visible and button.text.begins_with("What residents say"), "reactions: the City panel has %s" % button.text)
+	await _click(hud.get("_city_button"))
+	await _click(button)
+	await _wait(0.3)
+	var box: VBoxContainer = hud.get("_records_box")
+	check(hud.records_open() and String(hud.get("_records_tab")) == "residents" and box.get_child_count() == sim.reactions.size(),
+		"reactions: Records > Residents lists all %d" % sim.reactions.size())
+	await _shot("p63_reaction_records")
+	hud.close_records()
+	if hud.city_panel.visible:
+		await _click(hud.get("_city_button"))
+	# Saved and loaded; a save from before has none.
+	var data := sim.to_save()
+	var n: int = sim.reactions.size()
+	sim.from_save(data)
+	check(sim.reactions.size() == n and (sim.reactions.back()["quotes"] as Array).size() == 2,
+		"reactions: saved and loaded (%d)" % n)
+	data.erase("reactions")
+	data.erase("reaction_count")
+	sim.from_save(data)
+	sim.recount()
+	check(sim.reactions.is_empty() and float(sim.happiness_parts.get("decisions", 0.0)) == 0.0,
+		"reactions: an old save has none")
 
 
 func _road_types() -> void:

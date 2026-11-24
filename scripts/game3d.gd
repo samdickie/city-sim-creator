@@ -569,6 +569,7 @@ func _process(delta: float) -> void:
 					String(letter.get("from", "")), String(letter.get("company", ""))])
 			elif not sim.news.is_empty():
 				hud.flash(sim.news[0])
+			_show_reactions()
 
 	# Redraw at most once a frame, however many tiles changed. Roads, power lines
 	# and woods only change when the layout does. (Traffic watches for itself.)
@@ -730,9 +731,28 @@ func _finish_drag() -> void:
 			_placing_deal = -1
 			_select_tool(_tool_before_deal)
 		sim.recount()
+		# Neighbours may have something to say about it (undo takes it back).
+		var olds: Array[int] = []
+		for i: int in spots:
+			var state: PackedByteArray = before[i]
+			olds.append(state[0])
+		var said := sim.react_to_drag(spots, olds)
+		if said >= 0:
+			_undo.back()["reaction"] = said
 		_ground_dirty = true
 		_buildings_dirty = true
 	_refresh_hud()
+	_show_reactions()
+
+
+func _show_reactions() -> void:
+	# The latest thing residents said (if anything new) on its card.
+	if sim.new_reactions.is_empty():
+		return
+	var r: Dictionary = sim.reaction_by_id(sim.new_reactions.back())
+	sim.new_reactions.clear()
+	if not r.is_empty():
+		hud.show_reaction(r)
 
 
 # ---------------------------------------------------------------------- undo
@@ -767,6 +787,9 @@ func _undo_last() -> void:
 		sim.restore_tile(i, before[i])
 	var spent: int = step["spent"]
 	sim.money += spent
+	if step.has("reaction"):
+		sim.drop_reaction(int(step["reaction"]))
+		hud.hide_reaction(int(step["reaction"]))
 	sim.recount()
 	_ground_dirty = true
 	_buildings_dirty = true
@@ -1686,6 +1709,7 @@ func _answer_letter(id: int, yes: bool, choice: int) -> void:
 		_ground_dirty = true
 		_refresh_hud()
 		hud.flash(String(result.get("text", "")))
+		_show_reactions()
 		if result.has("deal"):
 			_start_placing(int(result["deal"]))
 
