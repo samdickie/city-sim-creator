@@ -404,11 +404,15 @@ const BILLS_EFFECT := 0.4           # appeal lost when data centres take all the
 const BILLS_FROM := 0.6             # bills start rising once the town uses this share of its power
 const CONSERVATION_MAX_STAGE := 3   # tenements (4 storeys) at most
 const CONSERVATION_VALUE := 0.03    # land value for the character of the old town
-const CBD_EXTRA_LEVELS := 2         # high-density plots in a CBD can rise two more stages (skyscrapers)
+const CBD_EXTRA_LEVELS := 3         # high-density plots in a CBD can rise three more stages (skyscrapers)
 const CBD_VALUE := 0.08             # land value added across a CBD
 const CBD_TALL_BOOST := 1.5         # tall buildings grow this much faster in a CBD
-const SKYSCRAPER_POP := 8000        # skyscrapers (stage 7 and up) need a town this big...
-const SKYSCRAPER_TRANSIT := 12      # ...and a working station or bus depot within this many tiles
+# How tall the town can build grows with it: each skyscraper stage needs a town this big
+# (7: 20-26 storeys, 8: 32-42, 9: a 56-76 storey supertall)...
+const HEIGHT_POP := [0, 0, 0, 0, 0, 0, 0, 8000, 25000, 60000]
+const SUPERTALL_CHANCE := 0.15     # supertalls grow this much slower than other towers, so only a few go up
+const TALL_OUTSIDE_CBD_POP := 25000 # ...and in a town this big, high density outside a CBD may rise to stage 7 too
+const SKYSCRAPER_TRANSIT := 12      # skyscrapers need a working station or bus depot within this many tiles
 
 # --- Other buildings: power, utilities, leisure and transport ---
 # Each one: name, cost (per tile for "area" ones you drag over), monthly upkeep,
@@ -666,7 +670,8 @@ const NIGHT_WALKERS := 0.12       # share of the daytime people still out at nig
 # --- Density, land value and prices ---
 # Once demand for homes (or shops) is more than the low-rise plots can still take,
 # the most valuable plots build upwards: level 4, 5 and 6 need at least this land value.
-const TALL_VALUE_NEEDED := [0.0, 0.0, 0.0, 0.0, 0.35, 0.5, 0.65, 0.72, 0.8]
+const TALL_VALUE_NEEDED := [0.0, 0.0, 0.0, 0.0, 0.35, 0.5, 0.65, 0.72, 0.8, 0.9]
+const TALL_DEMAND_DISCOUNT := 0.1  # the more the town is short of space, the less land value it needs (up to this much less)
 const TALL_GROWTH_CHANCE := 0.15  # chance per month that a valuable plot builds taller
 const BASE_LAND_VALUE := 0.30     # land value runs from 0 (worst) to 1 (best)
 const SEA_BONUS := 0.30           # right by the sea (fades out over SEA_VIEW_TILES)
@@ -690,10 +695,10 @@ const DENSITY_START := [0, 1, 2]          # stage = level + this
 const DENSITY_MAX_LEVEL := [2, 3, 4]
 const FREE_STAGE := 3                     # up to here, plots grow whenever there's demand
 # How many residents / jobs a plot holds at each stage (0 to 6).
-# Stages 7 and 8 are skyscrapers, only in a CBD district (see below).
-const HOMES_AT_STAGE := [0, 20, 40, 60, 100, 150, 220, 350, 500]
-const SHOP_JOBS_AT_STAGE := [0, 8, 16, 24, 40, 60, 90, 160, 260]
-const OFFICE_JOBS_AT_STAGE := [0, 10, 20, 32, 55, 85, 130, 240, 400]
+# Stages 7-9 are skyscrapers, in a CBD district (stage 7 also outside one in a big town: see below).
+const HOMES_AT_STAGE := [0, 20, 40, 60, 100, 150, 220, 350, 500, 800]
+const SHOP_JOBS_AT_STAGE := [0, 8, 16, 24, 40, 60, 90, 160, 260, 400]
+const OFFICE_JOBS_AT_STAGE := [0, 10, 20, 32, 55, 85, 130, 240, 400, 650]
 const INDUSTRY_JOBS_AT_STAGE := [0, 15, 30, 45]
 # Zoning cost per tile for low / medium / high density.
 const HOMES_COSTS := [40, 60, 100]

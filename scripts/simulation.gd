@@ -243,6 +243,7 @@ func setup(width: int, height: int, water_map: PackedByteArray) -> void:
 
 func reset(level: int = Settings.DEFAULT_DIFFICULTY) -> void:
 	# A blank map at this difficulty (see Settings.DIFFICULTIES).
+	_height_tier_seen = -1
 	_restore_coast([])
 	tiles.fill(Tile.EMPTY)
 	levels.fill(0)
@@ -700,6 +701,12 @@ func _zone_check(i: int) -> Array:
 			return [Growth.FULL, "fully built for %s density (zone it higher to let it grow more)" % density_name(i)]
 		return [Growth.FULL, "fully built up"]
 	var next_stage: int = stage_at(i, lv + 1)
+	if population < height_pop(i, next_stage):
+		if district[i] != 2:
+			return [Growth.FULL, "fully built up (skyscrapers need a CBD, or a town of %s people)"
+				% _thousands(Settings.TALL_OUTSIDE_CBD_POP)]
+		return [Growth.FULL, "fully built for a town this size (%s comes at %s people)"
+			% [SKYSCRAPER_WORDS[next_stage - 7], _thousands(height_pop(i, next_stage))]]
 	if demand_for(t) < step_size(i) * 0.5:
 		# Too unhappy (or, for businesses, too put off) to come: say what's wrong.
 		var homes: bool = t == Tile.HOMES
@@ -729,9 +736,10 @@ func _zone_check(i: int) -> Array:
 		return [Growth.WAITING, "waiting for a school nearby (families won't move into bigger homes without one)"]
 	if next_stage > Settings.FREE_STAGE:
 		_update_land_value()
-		var needed: float = Settings.TALL_VALUE_NEEDED[next_stage]
+		var needed: float = tall_value_needed(i, next_stage)
 		if land_value[i] < needed:
-			return [Growth.WAITING, "land value too low to build taller (the sea, parks and shops nearby raise it; industry and pollution lower it)"]
+			return [Growth.WAITING, "land value too low to build taller: needs %d%%, has %d%% (the sea, parks and shops nearby raise it; industry and pollution lower it; a town short of space needs less)"
+				% [roundi(needed * 100.0), roundi(land_value[i] * 100.0)]]
 		if density[i] < 2 and shortage_for(t) <= 0.0:
 			return [Growth.WAITING, "will build taller when the town runs short of space"]
 	var missing := _missing_services(i)
@@ -773,6 +781,8 @@ func max_level(i: int) -> int:
 	var start: int = Settings.DENSITY_START[density[i]]
 	if district[i] == 2 and density[i] == 2:
 		m += Settings.CBD_EXTRA_LEVELS
+	elif density[i] == 2 and district[i] != 1 and tiles[i] != Tile.INDUSTRY:
+		m += 1                    # a skyscraper outside a CBD, once the town is big (height_pop)
 	elif district[i] == 1:
 		m = mini(m, Settings.CONSERVATION_MAX_STAGE - start)
 	return maxi(m, 1)
@@ -849,6 +859,22 @@ func tick() -> void:
 	_collect_taxes()
 	_update_tech()
 	_update_letters()
+	_note_height_milestone()
+
+
+var _height_tier_seen := -1         # (not saved: a loaded town says nothing until it passes the next one)
+
+
+func _note_height_milestone() -> void:
+	# Once the town passes a height milestone, say so (game3d shows news).
+	var tier := height_tier()
+	if _height_tier_seen >= 0 and tier > _height_tier_seen:
+		var words: Array[String] = [
+			"The town has %s people: skyscrapers can now rise in a CBD (high density, valuable land, a station or bus depot nearby)." % _thousands(Settings.HEIGHT_POP[7]),
+			"The town has %s people: CBD towers can now rise to 40 storeys, and a few skyscrapers can go up on the best land outside a CBD." % _thousands(Settings.HEIGHT_POP[8]),
+			"The town has %s people: supertall towers of 60 storeys and more can now rise in a CBD." % _thousands(Settings.HEIGHT_POP[9])]
+		news.push_front(words[mini(tier, words.size()) - 1])
+	_height_tier_seen = tier
 
 
 func _grow() -> void:
@@ -921,11 +947,13 @@ func _grow() -> void:
 		var want: float = wanted[t]
 		var short: float = shortage[t]
 		var spare: int = _net_spare[_net_id[i]] if _net_id[i] >= 0 else 0
-		var needed: float = Settings.TALL_VALUE_NEEDED[stage_at(i, lv + 1)]
 		var next: int = stage_at(i, lv + 1)
+		var needed: float = tall_value_needed(i, next)
 		var allowed: bool = (density[i] == 2 or short > 0.0) and not _needs_school(i, next) \
 			and not _needs_water(i, next) and (next < 7 or _skyscraper_problem(i) == "")
 		var boost: float = Settings.CBD_TALL_BOOST if district[i] == 2 else 1.0
+		if next >= 9:
+			boost *= Settings.SUPERTALL_CHANCE
 		if allowed and spare > 0 and want >= step * 0.5 and land_value[i] >= needed \
 				and _rng.randf() < Settings.TALL_GROWTH_CHANCE * (0.5 + short) * _service_factor(i) * boost:
 			levels[i] = lv + 1
@@ -3110,10 +3138,59 @@ func _missing_services(i: int) -> String:
 	return " or ".join(words)
 
 
+const SKYSCRAPER_WORDS := ["a skyscraper", "a landmark tower", "a supertall tower"]
+
+
+func height_pop(i: int, s: int) -> int:
+	# How big the town must be before plot i can build to stage s (0 below the skyscrapers).
+	if s < 7:
+		return 0
+	var p: int = Settings.HEIGHT_POP[mini(s, Settings.HEIGHT_POP.size() - 1)]
+	if district[i] != 2:
+		p = maxi(p, Settings.TALL_OUTSIDE_CBD_POP)
+	return p
+
+
+func level_cap(i: int) -> int:
+	# The highest level plot i can reach in a town this size (max_level less any
+	# skyscraper stages the town isn't big enough for yet).
+	var m := max_level(i)
+	while m > 1 and population < height_pop(i, stage_at(i, m)):
+		m -= 1
+	return m
+
+
+func tall_value_needed(i: int, s: int) -> float:
+	# Land value plot i needs to build to stage s: less when the town is short of space.
+	var base: float = Settings.TALL_VALUE_NEEDED[mini(s, Settings.TALL_VALUE_NEEDED.size() - 1)]
+	if base <= 0.0:
+		return 0.0
+	return base - Settings.TALL_DEMAND_DISCOUNT * shortage_for(tiles[i])
+
+
+func height_tier() -> int:
+	# How many of the height milestones (HEIGHT_POP, TALL_OUTSIDE_CBD_POP) the town has passed.
+	var n := 0
+	for p: int in Settings.HEIGHT_POP:
+		if p > 0 and population >= p:
+			n += 1
+	return n
+
+
+static func _thousands(n: int) -> String:
+	var s := str(n)
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.right(3) + out
+		s = s.left(s.length() - 3)
+	return s + out
+
+
 func _skyscraper_problem(i: int) -> String:
 	# Skyscrapers need a big town and transport to bring the people in ("" = fine).
-	if population < Settings.SKYSCRAPER_POP:
-		return "waiting to build a skyscraper: needs a town of %d people" % Settings.SKYSCRAPER_POP
+	var next: int = stage_at(i, levels[i] + 1)
+	if population < height_pop(i, next):
+		return "waiting to build taller: needs a town of %s people" % _thousands(height_pop(i, next))
 	_update_coverage()
 	if _transit[i] == 0:
 		return "waiting to build a skyscraper: needs a railway station or bus depot within %d m" \
@@ -4180,7 +4257,7 @@ func demand_room() -> Dictionary:
 		var t: int = tiles[i]
 		if not out.has(t) or abandoned[i] == 1 or startup_plots.has(i):
 			continue
-		var extra := units_at_stage(t, stage_at(i, max_level(i))) - units(i)
+		var extra := units_at_stage(t, stage_at(i, level_cap(i))) - units(i)
 		if extra > 0:
 			var d: int = 0 if t == Tile.INDUSTRY else density[i]
 			out[t][d] = int(out[t][d]) + extra
@@ -4884,6 +4961,7 @@ func _reclaimed_list() -> Array:
 
 
 func from_save(data: Dictionary) -> void:
+	_height_tier_seen = -1
 	_restore_coast(data.get("reclaimed", []))     # (before the tiles: they check the water)
 	var saved_tiles: Array = data.get("tiles", [])
 	var saved_levels: Array = data.get("levels", [])

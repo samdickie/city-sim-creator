@@ -4197,7 +4197,8 @@ func _plan_skyscraper(i: int, lv: int, front: Vector2i, depth: float, value: flo
 	#            glass, or a white grid; all with balconies.
 	# Footprints vary (slab, square, block, slender, twin towers), towers step in,
 	# and tops differ: plant screens, sloping glass, deco steps, a landmark spire.
-	# Stage 7 is 20-26 storeys; stage 8 a 32-42 storey landmark.
+	# Stage 7 is 20-26 storeys; stage 8 a 32-42 storey landmark; stage 9 a 56-76
+	# storey supertall on a broader base, stepping in three times to a spire.
 	var classical_podium := rng.randf() < 0.4
 	var podium := _place(i, front, 0.0, 3.0, 46.0, 24.0)
 	var podium_h := 12.6
@@ -4255,14 +4256,22 @@ func _plan_skyscraper(i: int, lv: int, front: Vector2i, depth: float, value: flo
 	var glass := floor_model == "glass_floor"
 	var floor_h := 3.6 if offices else 3.2
 	var storeys := rng.randi_range(20, 26) if lv == 7 else rng.randi_range(32, 42)
+	if lv >= 9:
+		storeys = storeys * 2 - 8
 
 	# Footprint and massing. Tiers: [width, depth, share of the storeys, offset along the street].
 	var shape := rng.randi_range(0, 4)
 	var dims: Array = [[26.0, 19.0], [32.0, 15.0], [22.0, 21.0], [19.0, 17.0], [16.0, 16.0]][shape]
 	var tw0: float = dims[0]
 	var td0: float = dims[1]
+	if lv >= 9:
+		tw0 = clampf(tw0, 26.0, 30.0)
+		td0 = maxf(td0, 22.0)
 	var tiers: Array = [[tw0, td0, 1.0, 0.0]]
-	if deco:
+	if lv >= 9:
+		tiers = [[tw0, td0, 0.4, 0.0], [tw0 * 0.84, td0 * 0.86, 0.28, 0.0], [tw0 * 0.66, td0 * 0.7, 0.2, 0.0],
+			[tw0 * 0.48, td0 * 0.54, 0.12, 0.0]]
+	elif deco:
 		tiers = [[tw0, td0, 0.55, 0.0], [tw0 * 0.82, td0 * 0.84, 0.28, 0.0], [tw0 * 0.64, td0 * 0.68, 0.17, 0.0]]
 	elif lv >= 8:
 		tiers = [[tw0, td0, 0.58, 0.0], [tw0 * 0.8, td0 * 0.82, 0.27, 0.0], [tw0 * 0.6, td0 * 0.66, 0.15, 0.0]]
@@ -4275,6 +4284,8 @@ func _plan_skyscraper(i: int, lv: int, front: Vector2i, depth: float, value: flo
 	var crown := "crown_plant"
 	if deco:
 		crown = "crown_deco"
+	elif glass and lv >= 9:
+		crown = "crown_spire"
 	elif glass and lv >= 8:
 		crown = "crown_spire" if rng.randf() < 0.6 else "crown_slope"
 	elif glass and rng.randf() < 0.4:

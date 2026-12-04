@@ -30,9 +30,9 @@ const DAY := 0.6                      # time of day for the daylight shots (earl
 const NIGHT := 0.95
 
 # Minimum plots of each building stage wanted in the shots (stage 1 to 8).
-const WANT_HOMES := [0, 3, 3, 3, 3, 3, 3, 4, 2]
-const WANT_SHOPS := [0, 3, 3, 3, 3, 3, 3, 4, 2]
-const WANT_OFFICES := [0, 3, 3, 3, 3, 3, 3, 3, 1]
+const WANT_HOMES := [0, 3, 3, 3, 3, 3, 3, 4, 2, 1]
+const WANT_SHOPS := [0, 3, 3, 3, 3, 3, 3, 4, 2, 1]
+const WANT_OFFICES := [0, 3, 3, 3, 3, 3, 3, 3, 1, 1]
 const WANT_INDUSTRY := [0, 3, 3, 3]
 
 # The street grids, [from, to]: streets every third tile, all lined up (so plots

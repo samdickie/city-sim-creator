@@ -65,7 +65,7 @@ const TOOL_KEYS := {
 const DISTRICT_ORDER := [2, 3, 1, 0]
 const DISTRICT_IDS := ["cbd", "tech_zone", "conservation", "normal"]
 const DISTRICT_ABOUT := [
-	"Central business district: high-density plots can become skyscrapers (with 8,000 people and a station or bus depot nearby). Raises land value.",
+	"Central business district: high-density plots can become skyscrapers, taller as the town grows (8,000 people, then 25,000 and 60,000), with a station or bus depot nearby. Raises land value.",
 	"Tech zone: paint it over office and industry zones (any density) and open land. Offices and industry here pay their own tax rate (set it in the City panel). Set it below the town's and firms come from outside to fill it, bringing jobs and people; residents may grumble that it's unfair. Start-ups want an empty office plot here; big companies want open land here.",
 	"Conservation area: nothing taller than four storeys, to keep the old town's character. A little extra land value.",
 	"Normal: the usual height rules for each density."]
@@ -1971,12 +1971,12 @@ func _tile_text(i: int) -> String:
 	var kind: String = TILE_NAMES[t]
 	if t != Tile.INDUSTRY:
 		kind += " (%s density)" % sim.density_name(i)
-	var text := "%s, level %d of %d%s: %s" % [kind, sim.levels[i], sim.max_level(i),
+	var text := "%s, level %d of %d%s: %s" % [kind, sim.levels[i], sim.level_cap(i),
 		_stage_words(t, sim.stage(i)), sim.zone_status(i)]
 	if sim.is_abandoned(i):
 		# Boarded up: nobody lives or works here and it pays no tax.
 		text = "Abandoned — %s\n%s, level %d of %d%s: empty and boarded up, pays no tax (bulldoze it, or it's done up once things improve)" % [
-			sim.abandoned_reason(i), kind, sim.levels[i], sim.max_level(i), _stage_words(t, sim.stage(i))]
+			sim.abandoned_reason(i), kind, sim.levels[i], sim.level_cap(i), _stage_words(t, sim.stage(i))]
 	text += "\nLand value %s" % sim.land_value_word(i)
 	if sim.district[i] != 0:
 		text += "   ·   %s" % sim.district_name(i)
@@ -2121,11 +2121,11 @@ static func _rounded_trips(n: float) -> int:
 func _stage_words(t: int, s: int) -> String:
 	# What the buildings on a plot are, for the hover text.
 	var homes := ["", "houses", "houses and townhouses", "garden apartments", "mansion flats", "modern flats", "towers",
-		"skyscraper apartments", "landmark tower"]
+		"skyscraper apartments", "landmark tower", "supertall tower"]
 	var shops := ["", "strip mall", "strip mall", "shops with flats", "big stores", "department stores",
-		"shopping centre and hotel", "hotel skyscraper", "landmark hotel tower"]
+		"shopping centre and hotel", "hotel skyscraper", "landmark hotel tower", "supertall hotel tower"]
 	var offices := ["", "office park", "office park", "office chambers", "office blocks", "modern offices",
-		"office tower", "office skyscraper", "landmark office tower"]
+		"office tower", "office skyscraper", "landmark office tower", "supertall office tower"]
 	var works := ["", "small works", "factory", "large factory"]
 	var words: String = ""
 	match t:

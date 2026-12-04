@@ -1784,7 +1784,8 @@ func _guide_pages() -> Array:
 				"[b]Raised by[/b] the sea, parks, woodland, shops, landmarks and being in a CBD.",
 				"[b]Lowered by[/b] industry, power plants, pollution, landfill, motorway noise and abandoned buildings.",
 				"Homes within %d m of a [b]data centre[/b] are worth less: its cooling fans hum day and night." % (Settings.DC_HUM_RADIUS * 50),
-				"Scarce homes push prices up; a big tech campus pushes them up further."]],
+				"Scarce homes push prices up; a big tech campus pushes them up further.",
+				"Taller buildings need more valuable land, but when the town is [b]short of space[/b] (more people want to come than its plots can take) developers settle for a little less."]],
 			["Pollution", [
 				"Comes from [b]industry, coal and gas power, landfill, the harbour, incinerators and chip factories[/b].",
 				"[b]Parks and woodland[/b] clean the air nearby (plant a belt of trees between works and homes).",
@@ -1812,8 +1813,8 @@ func _guide_pages() -> Array:
 		"short": "Paint districts with [b]Z[/b] to give parts of town their own rules. The Districts view shows them.",
 		"sections": [
 			["CBD", [
-				"High-density plots can rise two more stages, into [b]skyscrapers[/b].",
-				"Skyscrapers need %s people and a working station or bus depot within %d tiles." % [thousands(Settings.SKYSCRAPER_POP), Settings.SKYSCRAPER_TRANSIT],
+				"High-density plots can rise three more stages, into [b]skyscrapers[/b]. How tall grows with the town: about 25 storeys at %s people, 40 at %s, 60 and more at %s." % [thousands(Settings.HEIGHT_POP[7]), thousands(Settings.HEIGHT_POP[8]), thousands(Settings.HEIGHT_POP[9])],
+				"Skyscrapers need a working station or bus depot within %d tiles. In a town of %s, a few can rise on the best land outside a CBD too." % [Settings.SKYSCRAPER_TRANSIT, thousands(Settings.TALL_OUTSIDE_CBD_POP)],
 				"Land in a CBD is worth a little more."]],
 			["Tech zone", [
 				"Its [b]offices and industry[/b] (any density) pay their own tax rate: set it in the City panel.",
