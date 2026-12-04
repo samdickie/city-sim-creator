@@ -166,10 +166,15 @@ var news: Array[String] = []          # what happened to the town's companies la
 var burned := PackedInt32Array()      # plots that burned down last month
 var service_score := 0.0              # 0-1: how well services cover the town's homes, on average
 var _coverage_dirty := true
-# Airports: what each airport tile is (AirportRole, +8 if the runway runs north-south,
-# +16 at a runway's two ends and on the taxiway beside the stands), which airport it belongs to, and each airport's
+# Airports: what each airport tile is (AirportRole, + AIRPORT_NS if the runway runs north-south,
+# + AIRPORT_END at a runway's two ends and on the taxiway beside the stands), which airport it belongs to, and each airport's
 # problem ("" = open). Worked out in recount() by _update_airports().
-enum AirportRole { NONE, RUNWAY, TAXIWAY, APRON, GRASS, TERMINAL, TOWER, HANGAR }
+# (GATE: a stand by the terminal; APRON: open apron; CAR_PARK: surface parking;
+# GARAGE: a multi-storey car park; CARGO: a cargo shed; FUEL: the fuel depot's tanks.)
+enum AirportRole { NONE, RUNWAY, TAXIWAY, APRON, GRASS, TERMINAL, TOWER, HANGAR, GATE, CAR_PARK, GARAGE, CARGO, FUEL }
+const AIRPORT_ROLE_MASK := 15
+const AIRPORT_NS := 16
+const AIRPORT_END := 32
 var airport_role := PackedByteArray()
 var _airport_group := PackedInt32Array()
 var _airport_problems: Array[String] = []
@@ -2657,7 +2662,7 @@ func airport_problem(i: int) -> String:
 
 func airport_role_at(i: int) -> int:
 	# AirportRole of a tile (0 for anything that isn't airport), without the direction bits.
-	return airport_role[i] & 7 if i < airport_role.size() else 0
+	return airport_role[i] & AIRPORT_ROLE_MASK if i < airport_role.size() else 0
 
 
 func _update_airports() -> void:
@@ -2731,18 +2736,18 @@ func _lay_out_airport(g: int, members: Array[int]) -> String:
 				vertical = true
 	var step := w if vertical else 1
 	var side := 1 if vertical else w          # one tile across the runway
-	var turn := 8 if vertical else 0
+	var turn := AIRPORT_NS if vertical else 0
 	for i in members:
 		airport_role[i] = AirportRole.GRASS + turn
 	for k in best_len:
-		var end := 16 if (k == 0 or k == best_len - 1) else 0
+		var end := AIRPORT_END if (k == 0 or k == best_len - 1) else 0
 		airport_role[best_start + k * step] = AirportRole.RUNWAY + turn + end
 	# The terminal: the tile off the runway nearest a road (then nearest the middle of the runway).
 	var mid := Vector2((best_start % w), (best_start / w)) + Vector2(step % w, step / w) * (best_len - 1) * 0.5
 	var terminal := -1
 	var terminal_score := INF
 	for i in members:
-		if airport_role[i] & 7 == AirportRole.RUNWAY:
+		if airport_role[i] & AIRPORT_ROLE_MASK == AirportRole.RUNWAY:
 			continue
 		var score: float = _road_dist[i] * 1000.0 + Vector2(i % w, i / w).distance_to(mid)
 		if score < terminal_score:
@@ -2753,27 +2758,14 @@ func _lay_out_airport(g: int, members: Array[int]) -> String:
 		var tu: int = (terminal / w - best_start / w) if vertical else (terminal % w - best_start % w)
 		var tv: int = (terminal % w - best_start % w) if vertical else (terminal / w - best_start / w)
 		var toward := 1 if tv > 0 else -1
-		# A taxiway along the runway on the terminal's side.
-		for k in best_len:
-			var n: int = best_start + k * step + toward * side
-			if _airport_inside(n, g, best_start + k * step, vertical):
-				airport_role[n] = AirportRole.TAXIWAY + turn
-		# The terminal's row: tower, terminal (two tiles), hangars; apron from there to the taxiway.
-		var row_roles: Array[int] = [AirportRole.TOWER, AirportRole.TERMINAL, AirportRole.TERMINAL, AirportRole.HANGAR, AirportRole.HANGAR]
-		for d in range(-1, 4):
-			var u := tu + d
-			if u < 0 or u >= best_len:
-				continue
-			# (The taxiway beside the stands is concrete too: +16.)
-			var link: int = best_start + u * step + toward * side
-			if airport_role[link] & 7 == AirportRole.TAXIWAY:
-				airport_role[link] = AirportRole.TAXIWAY + turn + 16
-			for across in range(2, absi(tv) + 1):
-				var n: int = best_start + u * step + toward * across * side
-				if not _airport_inside(n, g, best_start + u * step, vertical):
-					continue
-				airport_role[n] = (row_roles[d + 1] if across == absi(tv) else AirportRole.APRON) + turn
-		airport_role[terminal] = AirportRole.TERMINAL + turn
+		_lay_out_terminal_side(g, best_start, best_len, step, toward * side, tu, turn, vertical)
+		var has_terminal := false
+		for i in members:
+			if airport_role[i] & AIRPORT_ROLE_MASK == AirportRole.TERMINAL:
+				has_terminal = true
+				break
+		if not has_terminal:
+			airport_role[terminal] = AirportRole.TERMINAL + turn     # (no room for the full layout)
 	# Can it open?
 	if best_len < Settings.AIRPORT_MIN_RUNWAY:
 		return "the runway needs a straight run of %d m (the longest here is %d m)" % [
@@ -2788,10 +2780,88 @@ func _lay_out_airport(g: int, members: Array[int]) -> String:
 	return ""
 
 
+func _lay_out_terminal_side(g: int, start: int, length: int, step: int, out: int, centre_u: int,
+		turn: int, vertical: bool) -> void:
+	# Everything on the terminal's side of the runway, column by column along it (u)
+	# and row by row away from it (v: 1 is the taxiway). In the middle, a long
+	# terminal with its gates in front and the car parks behind (multi-storey
+	# first); the tower, hangars and cargo sheds out to the runway's ends
+	# (_airport_end_kind). Looks only: nothing else reads these.
+	var depth: Array[int] = []        # airport tiles in a line out from each runway tile
+	for u in length:
+		var r := start + u * step
+		var n := 0
+		while _airport_inside(r + (n + 1) * out, g, r, vertical):
+			n += 1
+		depth.append(n)
+	var span: int = clampi(length / 2, mini(Settings.AIRPORT_TERMINAL_MIN, length), Settings.AIRPORT_TERMINAL_MAX)
+	var lo: int = mini(3, length - span)                 # room for hangars at the low end
+	var hi: int = maxi(lo, length - span - 1)            # and the tower at the high end
+	var s0: int = clampi(centre_u - span / 2, lo, hi)
+	var s1: int = s0 + span - 1
+	var rows := 99
+	for u in range(s0, s1 + 1):
+		rows = mini(rows, depth[u])
+	# Rows: 1 taxiway; then stands (two rows where there's room: an apron lane and the
+	# gates); the terminal; a multi-storey car park; surface car parks.
+	var aprons: int = 2 if rows >= 5 else (1 if rows >= 3 else 0)
+	var term_row: int = 2 + aprons if rows >= 2 else 99
+	for u in length:
+		var r := start + u * step
+		var at_end: bool = u < s0 or u > s1
+		var stands := false
+		for v in range(1, depth[u] + 1):
+			var role: int = AirportRole.GRASS
+			if v == 1:
+				role = AirportRole.TAXIWAY
+			elif not at_end:
+				if v < term_row - 1:
+					role = AirportRole.APRON
+				elif v == term_row - 1:
+					role = AirportRole.GATE
+				elif v == term_row:
+					role = AirportRole.TERMINAL
+				elif v == term_row + 1:
+					# Multi-storey car parks in pairs, a surface car park between.
+					role = AirportRole.CAR_PARK if (u - s0) % 3 == 2 else AirportRole.GARAGE
+				elif v <= term_row + Settings.AIRPORT_CAR_PARK_ROWS:
+					role = AirportRole.CAR_PARK
+			else:
+				var kind := _airport_end_kind(u, s0, s1, length)
+				if kind != AirportRole.GRASS and depth[u] >= 3:
+					if v == 2:
+						role = AirportRole.APRON
+					elif v == 3:
+						role = kind
+					elif v == 4:
+						role = AirportRole.CAR_PARK       # staff parking and the lorries' yards
+					elif v <= term_row + Settings.AIRPORT_CAR_PARK_ROWS:
+						# Further back, more sheds; the fuel depot by the runway's ends.
+						var far_end: bool = u == 1 or u == length - 2
+						role = AirportRole.FUEL if far_end and v == 5 else (AirportRole.CARGO if v % 2 == 1 else AirportRole.CAR_PARK)
+			if v == 2 and role != AirportRole.GRASS:
+				stands = true
+			airport_role[r + v * out] = role + turn
+		if stands and depth[u] >= 1:
+			airport_role[r + out] = AirportRole.TAXIWAY + turn + AIRPORT_END    # concrete beside the stands
+
+
+func _airport_end_kind(u: int, s0: int, s1: int, length: int) -> int:
+	# What stands beside the runway away from the terminal (columns s0..s1): the
+	# tower next to it at the high end, then hangars and cargo sheds in turn
+	# (two hangars, three sheds) to the runway's ends, which are left as grass.
+	if u == s1 + 1:
+		return AirportRole.TOWER
+	if u == 0 or u == length - 1:
+		return AirportRole.GRASS
+	var k: int = (s0 - 1 - u) if u < s0 else (u - s1 - 2)
+	return [AirportRole.HANGAR, AirportRole.HANGAR, AirportRole.CARGO, AirportRole.CARGO, AirportRole.CARGO][k % 5]
+
+
 func _airport_inside(n: int, g: int, beside: int, vertical: bool) -> bool:
 	# Is tile n on the map, in airport g, and in line with runway tile `beside`
 	# (same row or column, so a step across never wraps round the map's edge)?
-	if n < 0 or n >= w * h or _airport_group[n] != g or airport_role[n] & 7 == AirportRole.RUNWAY:
+	if n < 0 or n >= w * h or _airport_group[n] != g or airport_role[n] & AIRPORT_ROLE_MASK == AirportRole.RUNWAY:
 		return false
 	return n / w == beside / w if vertical else n % w == beside % w
 

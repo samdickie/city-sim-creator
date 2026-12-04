@@ -34,7 +34,7 @@ const int K_GOLF = 16;
 const int K_YARD = 17;
 const int K_HOSPITAL = 18;
 const int K_MEADOW = 19;
-const int K_AIRPORT = 21;        // detail: role (1 runway, 2 taxiway, 4 grass, the rest concrete), +8 north-south, +16 runway end
+const int K_AIRPORT = 21;        // detail: ground (world3d.gd _airport_ground), +8 north-south, +16 a flag
 const int K_WOODS = 20;          // planted woodland (its own ground is the terrain's woods floor)
 const vec3 WOODS_FLOOR = vec3(0.20, 0.27, 0.12);   // = terrain.gdshader WOOD_FLOOR
 
@@ -546,10 +546,13 @@ vec3 school(Ctx c, float along, float back, float depth) {
 }
 
 vec3 airport(Ctx c, ivec2 o, int detail) {
-	// A runway (tarmac, white edge lines, centre dashes, threshold bars at its
-	// ends), a taxiway (a tarmac strip with a yellow line through mown grass),
-	// concrete aprons, and mown grass for the rest. The roles come from
-	// simulation.gd _lay_out_airport.
+	// The ground of an airport tile, as world3d.gd _airport_ground says: 1 a runway
+	// (tarmac, white edge lines, centre dashes, threshold bars at its ends), 2 a
+	// taxiway (a tarmac strip with a yellow line through mown grass, concrete
+	// beside the stands), 3 a stand (concrete, a yellow lead-in line; +16 an
+	// apron lane: the line runs along it), 4 mown grass, 5 a surface car park,
+	// 6 a multi-storey car park's floor and the forecourt road, 7 concrete.
+	// (+16 on 5 and 6: the airside is the +v way.)
 	vec2 r = c.p - (vec2(o) + 0.5) * tile_metres;
 	int role = detail & 7;
 	bool turned = (detail & 8) != 0;
@@ -580,10 +583,36 @@ vec3 airport(Ctx c, ivec2 o, int detail) {
 	if (role == 4 || role == 0) {
 		return grass;
 	}
+	vec3 yellow = lin(vec3(0.85, 0.70, 0.12));
+	if (role == 5 || role == 6) {
+		float s = ((detail & 16) != 0 ? v : -v) + tile_metres * 0.5;     // metres from the landside edge
+		if (role == 5) {
+			// Bays 2.6 m wide (as world3d.gd _plan_airport_parking parks its cars), in
+			// double rows of 5 m every 16 m, a 6 m aisle between.
+			vec3 col = tarmac(c) * 0.95;
+			float ps = mod(s, 16.0);
+			float q = mod(u + 24.7, 2.6);
+			float inside = step(abs(u), 24.8);
+			float lines = band(min(q, 2.6 - q), 0.07, soft) * step(ps, 10.0) * inside;
+			lines = max(lines, band(ps - 5.0, 0.07, soft) * inside);
+			return mix(col, white, lines * 0.85);
+		}
+		// Under the car park; then the forecourt road by the terminal, with a dashed
+		// centre line and a white edge.
+		vec3 col = tarmac(c) * (s > 36.0 ? 0.8 : 0.95);
+		col = mix(col, white, band(s - 43.0, 0.12, soft) * step(fract(u / 9.0), 0.55));
+		col = mix(col, white, band(s - 36.6, 0.1, soft));
+		return col;
+	}
 	vec3 col = concrete(c, r, 6.25);
 	if (role == 3) {
-		// Stand markings: a yellow lead-in line across the apron.
-		col = mix(col, lin(vec3(0.85, 0.70, 0.12)), band(u, 0.2, soft) * step(abs(v), 22.0));
+		if ((detail & 16) != 0) {
+			// An apron lane: a yellow line along it.
+			col = mix(col, yellow, band(v, 0.2, soft));
+		} else {
+			// A stand: a yellow lead-in line across the apron.
+			col = mix(col, yellow, band(u, 0.2, soft) * step(abs(v), 22.0));
+		}
 	}
 	return col;
 }

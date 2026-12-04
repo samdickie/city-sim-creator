@@ -208,19 +208,25 @@ func _new_buildings() -> void:
 	check(sim.airports_open == 1 and terminals.size() == 1, "airport: the city's airport is open")
 	if terminals.size() == 1:
 		var terminal: int = terminals[0]     # (the sim's own list is cleared when the airport closes)
-		check(sim.building_status(terminal).begins_with("open") and sim.airport_role_at(terminal) == Simulation.AirportRole.TERMINAL,
-			"airport: its terminal says so (%s)" % sim.building_status(terminal))
+		check(sim.building_status(terminal).begins_with("open"), "airport: its terminal says so (%s)" % sim.building_status(terminal))
 		var runway: Array[int] = []
+		var laid_out := {}
 		for i: int in sim.w * sim.h:
-			if sim.tiles[i] == T.AIRPORT and sim.airport_role_at(i) == Simulation.AirportRole.RUNWAY:
-				runway.append(i)
+			if sim.tiles[i] == T.AIRPORT:
+				var role: int = sim.airport_role_at(i)
+				laid_out[role] = int(laid_out.get(role, 0)) + 1
+				if role == Simulation.AirportRole.RUNWAY:
+					runway.append(i)
 		check(runway.size() >= Settings.AIRPORT_MIN_RUNWAY, "airport: a runway of %d m" % (runway.size() * 50))
+		check(int(laid_out.get(Simulation.AirportRole.TERMINAL, 0)) >= Settings.AIRPORT_TERMINAL_MIN and int(laid_out.get(Simulation.AirportRole.GATE, 0)) >= Settings.AIRPORT_TERMINAL_MIN
+			and int(laid_out.get(Simulation.AirportRole.GARAGE, 0)) >= 2 and int(laid_out.get(Simulation.AirportRole.TOWER, 0)) == 1 and int(laid_out.get(Simulation.AirportRole.HANGAR, 0)) >= 2,
+			"airport: laid out with a long terminal, gates, multi-storey car parks, a tower and hangars (%s)" % str(laid_out))
 		var shops_before := sim.demand_for(T.SHOPS)
 		# (Cut right across the airfield: with only one strip cut, the next becomes the runway.)
 		var cut: int = runway[runway.size() / 2]
 		var top := cut
 		var bottom := cut
-		var across: int = 1 if sim.airport_role[cut] & 8 != 0 else sim.w
+		var across: int = 1 if sim.airport_role[cut] & Simulation.AIRPORT_NS != 0 else sim.w
 		while sim.tiles[top - across] == T.AIRPORT:
 			top -= across
 		while sim.tiles[bottom + across] == T.AIRPORT:

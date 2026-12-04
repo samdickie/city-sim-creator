@@ -186,6 +186,9 @@ func _ready() -> void:
 	assert(Tile.keys() == Simulation.Tile.keys(), "game3d.gd Tile list differs from simulation.gd")
 	assert(Tile.keys() == WorldView.Tile.keys(), "world3d.gd Tile list differs from simulation.gd")
 	assert(Simulation.Growth.keys() == WorldView.Growth.keys(), "world3d.gd Growth list differs from simulation.gd")
+	assert(Simulation.AIRPORT_NS == WorldView.AIRPORT_NS and Simulation.AIRPORT_END == WorldView.AIRPORT_END
+		and Simulation.AirportRole.FUEL == WorldView.AIRPORT_FUEL and Simulation.AirportRole.GATE == WorldView.AIRPORT_GATE,
+		"world3d.gd airport roles differ from simulation.gd")
 	assert(Hud.OVERLAY_NAMES.size() == WorldView.Overlay.size() and Hud.OVERLAY_TIPS.size() == WorldView.Overlay.size(),
 		"hud.gd OVERLAY_NAMES / OVERLAY_TIPS don't match world3d.gd's Overlay list")
 	_load_map()

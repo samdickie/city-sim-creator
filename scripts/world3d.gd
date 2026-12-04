@@ -1366,7 +1366,7 @@ func refresh_ground(layout_changed: bool = true) -> void:
 					warn.g = 1.0
 			elif t == Tile.AIRPORT:
 				# (Only the terminal needs the road: the hover text says what's missing.)
-				if sim.airport_role_at(i) == AIRPORT_TERMINAL and reach[i] > Settings.ROAD_REACH:
+				if sim.airport_role_at(i) == AIRPORT_TERMINAL and sim.airport_problem(i).contains("road"):
 					warn.r = 1.0
 			elif t == Tile.UNIVERSITY or t == Tile.RESEARCH_PARK:
 				# (One road for the whole campus: only warn if it isn't working.)
@@ -1696,7 +1696,7 @@ func _plan_lots() -> void:
 					kind = LOT_WOODS
 				Tile.AIRPORT:
 					kind = LOT_AIRPORT
-					detail = sim.airport_role[i] if i < sim.airport_role.size() else 4
+					detail = _airport_ground(i)
 				Tile.FIRE, Tile.FIRE_SMALL, Tile.POWER_PLANT, Tile.GAS, Tile.NUCLEAR, Tile.WATER_PUMP, Tile.WATER_TOWER, \
 						Tile.LANDFILL, Tile.RECYCLING, Tile.INCINERATOR, Tile.BUS_DEPOT, Tile.HARBOUR, Tile.DATA_CENTRE, \
 						Tile.GIGAFACTORY:
@@ -5830,15 +5830,65 @@ func _plan_landmark(i: int, t: int, front: Vector2i, wall_list: Array, roof_list
 		_add_block(spot, dims.x * 0.6, dims.y * 0.6, dims.z, look[1], STYLE_CLASSICAL, 0.0, SLATE, wall_list, roof_list)
 
 
-# Airport roles, as simulation.gd AirportRole (the runway, taxiway, apron and grass are
-# painted by the shader; only what stands up is drawn here).
+# Airport roles, as simulation.gd AirportRole (the ground is painted by the shader,
+# see _airport_ground; only what stands up is drawn here).
+const AIRPORT_RUNWAY := 1
+const AIRPORT_TAXIWAY := 2
 const AIRPORT_APRON := 3
+const AIRPORT_GRASS := 4
 const AIRPORT_TERMINAL := 5
 const AIRPORT_TOWER := 6
 const AIRPORT_HANGAR := 7
+const AIRPORT_GATE := 8
+const AIRPORT_CAR_PARK := 9
+const AIRPORT_GARAGE := 10
+const AIRPORT_CARGO := 11
+const AIRPORT_FUEL := 12
+const AIRPORT_ROLE_MASK := 15      # as simulation.gd (game3d.gd checks they match)
+const AIRPORT_NS := 16
+const AIRPORT_END := 32
 const TAIL_COLOURS := [Color(0.10, 0.25, 0.55), Color(0.75, 0.10, 0.10), Color(0.95, 0.60, 0.05),
 	Color(0.05, 0.45, 0.40), Color(0.35, 0.15, 0.50), Color(0.15, 0.15, 0.18)]
+const FREIGHT_TAILS := [Color(0.42, 0.24, 0.12), Color(0.40, 0.12, 0.45), Color(0.85, 0.50, 0.05)]
 const TOWER_GLASS := Color(0.10, 0.17, 0.22)
+const GARAGE_CONCRETE := Color(0.74, 0.73, 0.70)
+const GARAGE_SHADOW := Color(0.09, 0.09, 0.10)
+const GARAGE_STAIRS := Color(0.86, 0.47, 0.15)
+const CARGO_CLADDING := Color(0.72, 0.76, 0.80)
+const ULD_GREY := Color(0.64, 0.66, 0.68)
+const TAXI_YELLOW := Color(0.95, 0.78, 0.12)
+const AIRPORT_BUS := Color(0.20, 0.40, 0.70)
+const AIRPORT_STOREY := 3.2        # multi-storey car park decks
+const AIRPORT_DECKS := 4
+
+
+func _airport_ground(i: int) -> int:
+	# The ground lots.gdshaderinc airport() paints: 1 runway, 2 taxiway, 3 stands,
+	# 4 grass, 5 surface car park, 6 multi-storey car park and the forecourt road,
+	# 7 plain concrete; +8 if the runway runs north-south; +16 at a runway's ends,
+	# on the taxiway beside the stands, on an open apron (a lane line, not a
+	# stand), or (5, 6) when the airside is the +x / +z way.
+	if i >= sim.airport_role.size():
+		return 4
+	var raw: int = sim.airport_role[i]
+	var role: int = raw & AIRPORT_ROLE_MASK
+	var ns := 8 if (raw & AIRPORT_NS) != 0 else 0
+	var flag := 16 if (raw & AIRPORT_END) != 0 else 0
+	match role:
+		AIRPORT_RUNWAY:
+			return 1 + ns + flag
+		AIRPORT_TAXIWAY:
+			return 2 + ns + flag
+		AIRPORT_GATE:
+			return 3 + ns
+		AIRPORT_APRON:
+			return 3 + ns + 16
+		AIRPORT_CAR_PARK, AIRPORT_GARAGE:
+			var side := _airside(i)
+			return (5 if role == AIRPORT_CAR_PARK else 6) + ns + (16 if side.x + side.y > 0 else 0)
+		AIRPORT_TERMINAL, AIRPORT_TOWER, AIRPORT_HANGAR, AIRPORT_CARGO, AIRPORT_FUEL:
+			return 7 + ns
+	return 4 + ns
 
 
 func _airport_spot(i: int, airside: Vector2i, along: float, back: float, w: float, d: float) -> Dictionary:
@@ -5860,7 +5910,7 @@ func _airport_spot(i: int, airside: Vector2i, along: float, back: float, w: floa
 
 func _airside(i: int) -> Vector2i:
 	# Which way the runway lies from this airport tile (across the runway's line).
-	var vertical: bool = (sim.airport_role[i] & 8) != 0
+	var vertical: bool = (sim.airport_role[i] & AIRPORT_NS) != 0
 	var x := i % map_w
 	var y := i / map_w
 	for n in range(1, 40):
@@ -5869,9 +5919,18 @@ func _airside(i: int) -> Vector2i:
 			if p.x < 0 or p.y < 0 or p.x >= map_w or p.y >= map_h:
 				continue
 			var k := p.y * map_w + p.x
-			if sim.tiles[k] == Tile.AIRPORT and sim.airport_role_at(k) == 1:
+			if sim.tiles[k] == Tile.AIRPORT and sim.airport_role_at(k) == AIRPORT_RUNWAY:
 				return Vector2i(way, 0) if vertical else Vector2i(0, way)
 	return Vector2i(0, 1)
+
+
+func _airport_role_off(i: int, offset: Vector2i) -> int:
+	# The airport role of the tile `offset` tiles away (0 if it isn't airport).
+	var p := Vector2i(i % map_w + offset.x, i / map_w + offset.y)
+	if p.x < 0 or p.y < 0 or p.x >= map_w or p.y >= map_h:
+		return 0
+	var k := p.y * map_w + p.x
+	return sim.airport_role_at(k) if sim.tiles[k] == Tile.AIRPORT else 0
 
 
 func _plan_airport(i: int, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array,
@@ -5879,77 +5938,272 @@ func _plan_airport(i: int, rng: RandomNumberGenerator, wall_list: Array, roof_li
 	if i >= sim.airport_role.size():
 		return
 	var role: int = sim.airport_role_at(i)
-	if role < AIRPORT_APRON or role == 4:
+	if role < AIRPORT_APRON or role == AIRPORT_GRASS:
 		return
 	var airside := _airside(i)
 	match role:
+		AIRPORT_GATE:
+			_plan_gate(i, airside, rng)
 		AIRPORT_APRON:
-			# An airliner on its stand, nose in towards the terminal.
-			if rng.randf() < 0.75:
-				_airliner(_airport_spot(i, airside, rng.randf_range(-3.0, 3.0), 7.0, 30.0, 34.0),
-					TAIL_COLOURS[rng.randi_range(0, TAIL_COLOURS.size() - 1)])
-			_prop_items.append([Transform3D(Basis.from_scale(Vector3(2.2, 2.0, 5.0)),
-				_airport_spot(i, airside, 19.0, 4.0, 2.2, 5.0)["pos"]), AMBULANCE_YELLOW])     # a tug
+			_plan_apron(i, airside, rng)
 		AIRPORT_TERMINAL:
-			# A long glass hall under a white roof, a pier out to the stands with two
-			# air bridges, and a drop-off canopy on the landside.
-			var hall := _airport_spot(i, airside, 0.0, 5.0, 50.0, 24.0)
-			_add_block(hall, 50.0, 24.0, 11.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
-			var hall_pos: Vector3 = hall["pos"]
-			_box_item(_prop_items, hall_pos + Vector3.UP * 11.0, hall["x"], hall["z"], Vector3(50.0, 0.9, 28.0), MODERN_WHITE)
-			_box_item(_prop_items, hall_pos + Vector3.UP * 11.9, hall["x"], hall["z"], Vector3(50.0, 1.4, 12.0), MODERN_WHITE)
-			var canopy := _airport_spot(i, airside, 0.0, 0.5, 44.0, 4.5)
-			var canopy_pos: Vector3 = canopy["pos"]
-			_box_item(_prop_items, canopy_pos + Vector3.UP * 4.6, canopy["x"], canopy["z"], Vector3(44.0, 0.4, 5.0), MODERN_WHITE)
-			var pier := _airport_spot(i, airside, 0.0, 29.0, 9.0, 21.0)
-			_add_block(pier, 9.0, 21.0, 7.5, MODERN_WHITE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+			_plan_terminal(i, airside, rng, wall_list, roof_list)
+		AIRPORT_GARAGE:
+			_plan_garage(i, airside, rng)
+		AIRPORT_CAR_PARK:
+			_plan_airport_parking(i, airside, rng)
+		AIRPORT_CARGO:
+			_plan_cargo(i, airside, rng, wall_list, roof_list)
+		AIRPORT_FUEL:
+			# The fuel depot: four round tanks inside a low wall.
+			var yard := _airport_spot(i, airside, 0.0, 3.0, 44.0, 44.0)
+			var yard_pos: Vector3 = yard["pos"]
+			var yx: Vector3 = yard["x"]
+			var yz: Vector3 = yard["z"]
 			for side: float in [-1.0, 1.0]:
-				var bridge := _airport_spot(i, airside, side * 9.5, 40.0, 10.0, 2.6)
-				var bridge_pos: Vector3 = bridge["pos"]
-				_box_item(_prop_items, bridge_pos + Vector3.UP * 3.6, bridge["x"], bridge["z"], Vector3(10.0, 2.6, 2.6), TRIM)
-				_box_item(_prop_items, bridge_pos + bridge["x"] * (side * 4.0), bridge["x"], bridge["z"],
-					Vector3(0.8, 3.6, 0.8), CHARCOAL)
+				_box_item(_prop_items, yard_pos + yx * (side * 22.0), yx, yz, Vector3(0.5, 1.4, 44.0), CONCRETE)
+				_box_item(_prop_items, yard_pos + yz * (side * 22.0), yx, yz, Vector3(44.0, 1.4, 0.5), CONCRETE)
+				for other: float in [-1.0, 1.0]:
+					_cylinder(chimney_list, yard_pos + yx * (side * 11.0) + yz * (other * 11.0), 8.0, 11.0, MODERN_WHITE)
 		AIRPORT_TOWER:
 			# The control tower: a concrete shaft, a glazed cab and its roof, with a
 			# low operations block and the fire crew's shed beside it.
 			var foot: Vector3 = _airport_spot(i, airside, -10.0, 20.0, 8.0, 8.0)["pos"]
-			_cylinder(chimney_list, foot, 3.4, 32.0, CONCRETE)
-			_cylinder(chimney_list, foot + Vector3.UP * 32.0, 6.0, 4.6, TOWER_GLASS)
-			_cylinder(chimney_list, foot + Vector3.UP * 36.6, 6.6, 0.7, MODERN_WHITE)
-			_cylinder(chimney_list, foot + Vector3.UP * 37.3, 0.25, 7.0, CHARCOAL)
-			var ops := _airport_spot(i, airside, 8.0, 6.0, 26.0, 13.0)
-			_add_block(ops, 26.0, 13.0, 7.0, MODERN_WHITE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
-			var crew := _airport_spot(i, airside, 12.0, 30.0, 18.0, 12.0)
-			_add_block(crew, 18.0, 12.0, 6.0, FIRE_RED.darkened(0.15), STYLE_INDUSTRY, 0.0, SLATE, wall_list, roof_list)
-			_prop_items.append([Transform3D(Basis.from_scale(Vector3(2.6, 3.2, 8.5)),
-				_airport_spot(i, airside, 12.0, 43.0, 2.6, 8.5)["pos"]), FIRE_RED])
+			_cylinder(chimney_list, foot, 3.6, 44.0, CONCRETE)
+			_cylinder(chimney_list, foot + Vector3.UP * 44.0, 6.6, 5.0, TOWER_GLASS)
+			_cylinder(chimney_list, foot + Vector3.UP * 49.0, 7.2, 0.8, MODERN_WHITE)
+			_cylinder(chimney_list, foot + Vector3.UP * 49.8, 0.25, 8.0, CHARCOAL)
+			var ops := _airport_spot(i, airside, 8.0, 4.0, 28.0, 16.0)
+			_add_block(ops, 28.0, 16.0, 8.0, MODERN_WHITE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+			var crew := _airport_spot(i, airside, 12.0, 26.0, 20.0, 14.0)
+			_add_block(crew, 20.0, 14.0, 7.0, FIRE_RED.darkened(0.15), STYLE_INDUSTRY, 0.0, SLATE, wall_list, roof_list)
+			for k in 2:
+				_prop_items.append([Transform3D(Basis.from_scale(Vector3(2.8, 3.4, 9.0)),
+					_airport_spot(i, airside, 6.0 + k * 6.0, 41.0, 2.8, 9.0)["pos"]), FIRE_RED])
 		AIRPORT_HANGAR:
 			# A big hangar with its doors to the airfield.
-			var shed := _turned(_airport_spot(i, airside, 0.0, 6.0, 44.0, 36.0), 2)
-			_add_block(shed, 44.0, 36.0, 14.0, SHED_METAL, STYLE_INDUSTRY, 0.0, SLATE, wall_list, roof_list)
+			var shed := _turned(_airport_spot(i, airside, 0.0, 4.0, 46.0, 40.0), 2)
+			_add_block(shed, 46.0, 40.0, 16.0, SHED_METAL, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
 			var shed_pos: Vector3 = shed["pos"]
-			_box_item(_prop_items, shed_pos + Vector3.UP * 14.0, shed["x"], shed["z"], Vector3(45.0, 1.2, 37.0),
+			_box_item(_prop_items, shed_pos + Vector3.UP * 16.0, shed["x"], shed["z"], Vector3(47.0, 1.4, 41.0),
 				SHED_METAL.darkened(0.25))
-			_front_panel(shed, 36.0, 0.0, 0.0, 36.0, 11.0, SHED_METAL.lightened(0.25), wall_list)
+			_front_panel(shed, 40.0, 0.0, 0.0, 40.0, 13.0, SHED_METAL.lightened(0.25), wall_list)
 
 
-func _airliner(spot: Dictionary, tail: Color) -> void:
-	# A twin-jet airliner out of boxes, about 32 m long: its nose at the spot's
-	# landside end, its tail towards the runway.
+func _plan_gate(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# A stand at the terminal: an airliner nose in (a wide-body now and then), the
+	# air bridge out to its front door, and the ground crew's tug, baggage carts
+	# and fuel lorry.
+	if rng.randf() >= 0.9:
+		return
+	var s: float = 1.5 if rng.randf() < 0.3 else 1.15
+	var nose := 7.0
+	_airliner(i, airside, 0.0, nose, TAIL_COLOURS[rng.randi_range(0, TAIL_COLOURS.size() - 1)], s)
+	# The air bridge, level with the door, from the terminal's face (6 m back into its tile).
+	var floor_y := 2.0 * s + 0.6
+	var reach := nose + 5.0 * s + 6.0
+	var bridge := _airport_spot(i, airside, -(1.8 * s + 1.5), -6.0, 2.6, reach)
+	var bridge_pos: Vector3 = bridge["pos"]
+	var bx: Vector3 = bridge["x"]
+	var bz: Vector3 = bridge["z"]
+	_box_item(_prop_items, bridge_pos + Vector3.UP * floor_y, bx, bz, Vector3(2.6, 2.8, reach), TRIM)
+	_box_item(_prop_items, bridge_pos + bz * (reach * 0.5 - 3.0), bx, bz, Vector3(1.8, floor_y, 1.0), CHARCOAL)
+	_box_item(_prop_items, bridge_pos + bz * (reach * 0.5 - 3.0), bx, bz, Vector3(3.0, 0.9, 1.6), CHARCOAL)
+	# The ground crew, clear of the wing.
+	var crew := _airport_spot(i, airside, 9.0 * s + 6.0, nose + 2.0, 2.0, 2.0)
+	var crew_pos: Vector3 = crew["pos"]
+	var cx: Vector3 = crew["x"]
+	var cz: Vector3 = crew["z"]
+	_box_item(_prop_items, crew_pos, cx, cz, Vector3(1.6, 1.6, 2.6), AMBULANCE_YELLOW)          # tug
+	for k in rng.randi_range(1, 3):
+		_box_item(_prop_items, crew_pos + cz * (3.4 + k * 3.0), cx, cz, Vector3(1.5, 1.4, 2.4), ULD_GREY)
+	if rng.randf() < 0.5:
+		var fuel := _airport_spot(i, airside, -(9.0 * s + 5.0), nose + 14.0 * s, 2.5, 9.0)
+		_box_item(_prop_items, fuel["pos"], fuel["x"], fuel["z"], Vector3(2.5, 2.3, 9.0), MODERN_WHITE)
+
+
+func _plan_apron(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# Open apron: a freighter at the cargo sheds, business jets at the hangars,
+	# fire engines by the tower, and apron buses and tugs on the lane in front of
+	# the gates.
+	var behind := _airport_role_off(i, -airside)
+	if behind == AIRPORT_CARGO:
+		if rng.randf() < 0.6:
+			_airliner(i, airside, 0.0, 4.0, FREIGHT_TAILS[rng.randi_range(0, FREIGHT_TAILS.size() - 1)], 1.3)
+		for k in rng.randi_range(3, 8):
+			var uld := _airport_spot(i, airside, -22.0 + k * 2.2, 1.0, 1.6, 1.6)
+			_box_item(_prop_items, uld["pos"], uld["x"], uld["z"], Vector3(1.6, 1.6, 1.6), ULD_GREY)
+	elif behind == AIRPORT_HANGAR:
+		if rng.randf() < 0.6:
+			_airliner(i, airside, rng.randf_range(-10.0, 10.0), 5.0,
+				TAIL_COLOURS[rng.randi_range(0, TAIL_COLOURS.size() - 1)], 0.55)
+	elif behind == AIRPORT_TOWER:
+		pass
+	elif rng.randf() < 0.5:
+		var bus := _airport_spot(i, airside, rng.randf_range(-15.0, 15.0), 22.0, 12.0, 3.0)
+		_box_item(_prop_items, bus["pos"], bus["z"], bus["x"], Vector3(2.8, 3.2, 12.0), AIRPORT_BUS)
+
+
+func _plan_terminal(i: int, airside: Vector2i, rng: RandomNumberGenerator, wall_list: Array,
+		roof_list: Array) -> void:
+	# One stretch of a long terminal: a glass hall under a white roof that reaches
+	# out over the airside, a drop-off canopy along the landside kerb, plant on the
+	# roof. Neighbouring stretches join into one building; the one in the middle of
+	# the run is the taller main hall with a raised crown.
+	var dir := Vector2i(airside.y, -airside.x)          # the spot's x axis, as tiles
+	var left := 0
+	while left < 30 and _airport_role_off(i, -dir * (left + 1)) == AIRPORT_TERMINAL:
+		left += 1
+	var right := 0
+	while right < 30 and _airport_role_off(i, dir * (right + 1)) == AIRPORT_TERMINAL:
+		right += 1
+	var main: bool = left == right or left == right + 1
+	var h: float = 24.0 if main else 15.0
+	var hall := _airport_spot(i, airside, 0.0, 8.0, 50.2, 36.0)
+	_add_block(hall, 50.2, 36.0, h, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	var hx: Vector3 = hall["x"]
+	var hz: Vector3 = hall["z"]
+	var roof := _airport_spot(i, airside, 0.0, 3.0, 50.2, 47.0)      # (4 m over the airside, 5 m over the kerb)
+	var roof_pos: Vector3 = roof["pos"]
+	var hall_pos: Vector3 = hall["pos"]
+	roof_pos.y = hall_pos.y
+	_box_item(_prop_items, roof_pos + Vector3.UP * h, hx, hz, Vector3(50.2, 1.2, 47.0), MODERN_WHITE)
+	var crown: Vector3 = _airport_spot(i, airside, 0.0, 8.0, 50.2, 36.0)["pos"]
+	if main:
+		_box_item(_prop_items, crown + Vector3.UP * (h + 1.2), hx, hz, Vector3(50.2, 2.4, 28.0), MODERN_WHITE)
+		_box_item(_prop_items, crown + Vector3.UP * (h + 3.6), hx, hz, Vector3(50.2, 1.8, 16.0), MODERN_WHITE)
+		_box_item(_prop_items, crown + Vector3.UP * (h + 5.4), hx, hz, Vector3(50.2, 0.3, 5.0), TOWER_GLASS)
+	else:
+		_box_item(_prop_items, crown + Vector3.UP * (h + 1.2), hx, hz, Vector3(50.2, 1.4, 18.0), MODERN_WHITE)
+		_box_item(_prop_items, crown + Vector3.UP * (h + 2.6), hx, hz, Vector3(50.2, 0.3, 4.0), TOWER_GLASS)
+		if rng.randf() < 0.6:
+			var plant := crown + hx * rng.randf_range(-18.0, 18.0) + hz * (rng.randf_range(10.0, 13.0) * (1.0 if rng.randf() < 0.5 else -1.0))
+			_box_item(_prop_items, plant + Vector3.UP * (h + 1.2), hx, hz, Vector3(7.0, 2.2, 4.0), SHED_METAL)
+	# The drop-off canopy on slim columns along the kerb.
+	var kerb := _airport_spot(i, airside, 0.0, 0.5, 50.2, 7.5)
+	var kerb_pos: Vector3 = kerb["pos"]
+	_box_item(_prop_items, kerb_pos + Vector3.UP * 5.5, hx, hz, Vector3(50.2, 0.6, 7.5), MODERN_WHITE)
+	for k in 4:
+		_box_item(_prop_items, kerb_pos + hx * (-18.75 + k * 12.5) - hz * 3.0, hx, hz, Vector3(0.5, 5.5, 0.5), CHARCOAL)
+
+
+func _plan_garage(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# A multi-storey car park: open decks (concrete bands with the dark inside
+	# showing between), orange stair towers at the landside corners, a lift tower
+	# and a covered bridge over the forecourt road to the terminal, cars on the roof
+	# and taxis at the kerb.
+	var spot := _airport_spot(i, airside, 0.0, 3.0, 48.0, 32.0)
+	var pos: Vector3 = spot["pos"]
+	var x: Vector3 = spot["x"]
+	var z: Vector3 = spot["z"]
+	var top := AIRPORT_DECKS * AIRPORT_STOREY
+	_box_item(_prop_items, pos, x, z, Vector3(46.0, top, 30.0), GARAGE_SHADOW)
+	for k in AIRPORT_DECKS + 1:
+		var y: float = k * AIRPORT_STOREY - (0.45 if k > 0 else 0.0)
+		_box_item(_prop_items, pos + Vector3.UP * y, x, z, Vector3(48.0, 1.5 if k > 0 else 1.1, 32.0), GARAGE_CONCRETE)
+	var roof_y := top + 1.05
+	for side: float in [-1.0, 1.0]:
+		_box_item(_prop_items, pos + x * (side * 21.5) - z * 13.5, x, z, Vector3(5.0, roof_y + 3.4, 5.0), GARAGE_STAIRS)
+	_box_item(_prop_items, pos + z * 13.0, x, z, Vector3(6.0, roof_y + 3.4, 6.0), TOWER_GLASS)
+	# Cars on the roof deck, in four rows.
+	for row_z: float in [-11.0, -6.0, 6.0, 11.0]:
+		for k in 16:
+			if rng.randf() < 0.55:
+				_airport_car(pos + x * (-19.5 + k * 2.6) + z * row_z + Vector3.UP * roof_y,
+					z if row_z > 0.0 else -z, CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+	for k in 3:
+		var post := pos + x * (-16.0 + k * 16.0)
+		_street_box(Vector2(post.x, post.z), Vector3(0.2, 5.0, 0.2), LAMP_GREY, roof_y)
+	# Over the forecourt road to the terminal, at the second deck.
+	if _airport_role_off(i, airside) == AIRPORT_TERMINAL:
+		var link := _airport_spot(i, airside, 0.0, 35.0, 4.0, 23.0)
+		var link_pos: Vector3 = link["pos"]
+		link_pos.y = pos.y
+		_box_item(_prop_items, link_pos + Vector3.UP * (2.0 * AIRPORT_STOREY), x, z, Vector3(4.0, 3.2, 23.0), TOWER_GLASS)
+		_box_item(_prop_items, link_pos + Vector3.UP * (3.0 * AIRPORT_STOREY), x, z, Vector3(4.6, 0.4, 23.0), MODERN_WHITE)
+		# Taxis and cars stopped at the terminal's kerb, more on the way.
+		for k in rng.randi_range(3, 6):
+			var at := _airport_spot(i, airside, -22.0 + k * 7.5 + rng.randf_range(-1.0, 1.0), 46.0, 2.0, 2.0)
+			var paint: Color = TAXI_YELLOW if rng.randf() < 0.4 else CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)]
+			var at_pos: Vector3 = at["pos"]
+			_airport_car(Vector3(at_pos.x, float(at["ground"]), at_pos.z), x, paint)
+		for k in rng.randi_range(0, 2):
+			var at := _airport_spot(i, airside, rng.randf_range(-22.0, 22.0), 39.0, 2.0, 2.0)
+			var at_pos: Vector3 = at["pos"]
+			_airport_car(Vector3(at_pos.x, float(at["ground"]), at_pos.z), -x,
+				CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+		if rng.randf() < 0.35:
+			var bus := _airport_spot(i, airside, rng.randf_range(-12.0, 12.0), 44.6, 12.0, 2.8)
+			_box_item(_prop_items, bus["pos"], bus["z"], bus["x"], Vector3(2.6, 3.2, 12.0), MODERN_WHITE)
+
+
+func _plan_airport_parking(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# A surface car park, mostly full. The bays are painted by the shader (lots.gdshaderinc
+	# airport(), ground 5): 2.6 m wide across the tile, in double rows of 5 m bays
+	# every 16 m from the landside edge; lamp posts down the aisles.
+	var centre := tile_centre(Vector2i(i % map_w, i / map_w))
+	var away := Vector2(airside)
+	var across := Vector2(away.y, -away.x)
+	var full: float = rng.randf_range(0.5, 0.85)
+	for row: float in [2.5, 7.5, 18.5, 23.5, 34.5, 39.5]:
+		var nose := Vector3(away.x, 0.0, away.y) * (1.0 if fmod(row, 16.0) < 5.0 else -1.0)
+		for k in 19:
+			if rng.randf() >= full:
+				continue
+			var q := centre + away * (row - cell * 0.5) + across * (-23.4 + k * 2.6)
+			_airport_car(Vector3(q.x, maxf(height_at(q.x, q.y), 0.0), q.y), nose,
+				CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+	for aisle: float in [13.0, 29.0, 45.0]:
+		for u: float in [-12.5, 12.5]:
+			_lamp(centre + away * (aisle - cell * 0.5) + across * u, across)
+
+
+func _plan_cargo(i: int, airside: Vector2i, rng: RandomNumberGenerator, wall_list: Array,
+		roof_list: Array) -> void:
+	# A cargo shed: a long clad box, lorries backed up to its landside doors.
+	var shed := _airport_spot(i, airside, 0.0, 10.0, 48.0, 36.0)
+	_add_block(shed, 48.0, 36.0, 13.0, CARGO_CLADDING, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+	var shed_pos: Vector3 = shed["pos"]
+	_box_item(_prop_items, shed_pos + Vector3.UP * 13.0, shed["x"], shed["z"], Vector3(48.6, 0.8, 36.6),
+		CARGO_CLADDING.darkened(0.35))
+	for k in 4:
+		if rng.randf() < 0.7:
+			var trailer := _airport_spot(i, airside, -18.0 + k * 12.0, 0.5, 2.5, 9.0)
+			var tpos: Vector3 = trailer["pos"]
+			_box_item(_prop_items, tpos + Vector3.UP * 0.9, trailer["x"], trailer["z"], Vector3(2.5, 3.2, 9.0),
+				LORRY_TRAILERS[rng.randi_range(0, LORRY_TRAILERS.size() - 1)])
+
+
+func _airport_car(at: Vector3, nose: Vector3, paint: Color) -> void:
+	# A parked car standing at a point, its nose the given way (as _parked_car).
+	var facing := Basis.looking_at(nose, Vector3.UP)
+	var base := at + Vector3.UP * 0.15
+	_parked_items.append([
+		Transform3D(facing * Basis.from_scale(Vector3(1.85, 1.1, 4.3)), base + Vector3.UP * 0.75),
+		paint,
+		Transform3D(facing * Basis.from_scale(Vector3(1.65, 0.7, 2.3)), base + Vector3.UP * 1.6 + facing.z * 0.35)])
+
+
+func _airliner(i: int, airside: Vector2i, along: float, nose_back: float, tail: Color, s: float = 1.0) -> void:
+	# A twin-jet airliner out of boxes, about 33 m long at s = 1 (at the gates 1.15,
+	# like an A320, or 1.5 for a wide-body; a business jet 0.55): its nose `nose_back` metres from the tile's
+	# landside edge, its tail towards the runway.
+	var spot := _airport_spot(i, airside, along, nose_back, 30.0 * s, 34.0 * s)
 	var x_axis: Vector3 = spot["x"]
 	var z_axis: Vector3 = spot["z"]
 	var at: Vector3 = spot["pos"]
 	at.y = float(spot["ground"])
 	var white := Color(0.94, 0.94, 0.93)
-	_box_item(_prop_items, at + Vector3.UP * 2.0, x_axis, z_axis, Vector3(3.6, 3.6, 30.0), white)            # fuselage
-	_box_item(_prop_items, at + Vector3.UP * 2.3 - z_axis * 16.2, x_axis, z_axis, Vector3(2.6, 2.8, 2.6), white)  # nose
-	_box_item(_prop_items, at + Vector3.UP * 2.5 + z_axis * 1.0, x_axis, z_axis, Vector3(30.0, 0.5, 5.0), Color(0.80, 0.81, 0.82))
-	_box_item(_prop_items, at + Vector3.UP * 4.4 + z_axis * 13.2, x_axis, z_axis, Vector3(11.0, 0.4, 3.0), white)
-	_box_item(_prop_items, at + Vector3.UP * 5.6 + z_axis * 12.6, x_axis, z_axis, Vector3(0.5, 5.6, 4.6), tail)   # fin
-	_box_item(_prop_items, at + Vector3.UP * 2.0 + z_axis * 13.0, x_axis, z_axis, Vector3(3.7, 1.2, 4.0), tail)
+	_box_item(_prop_items, at + Vector3.UP * 2.0 * s, x_axis, z_axis, Vector3(3.6, 3.6, 30.0) * s, white)            # fuselage
+	_box_item(_prop_items, at + Vector3.UP * 2.3 * s - z_axis * 16.2 * s, x_axis, z_axis, Vector3(2.6, 2.8, 2.6) * s, white)  # nose
+	_box_item(_prop_items, at + Vector3.UP * 4.2 * s - z_axis * 16.6 * s, x_axis, z_axis, Vector3(2.4, 0.6, 1.8) * s, CHARCOAL)  # windscreen
+	_box_item(_prop_items, at + Vector3.UP * 2.5 * s + z_axis * 1.0 * s, x_axis, z_axis, Vector3(30.0, 0.5, 5.0) * s, Color(0.80, 0.81, 0.82))
+	_box_item(_prop_items, at + Vector3.UP * 4.4 * s + z_axis * 13.2 * s, x_axis, z_axis, Vector3(11.0, 0.4, 3.0) * s, white)
+	_box_item(_prop_items, at + Vector3.UP * 5.6 * s + z_axis * 12.6 * s, x_axis, z_axis, Vector3(0.5, 5.6, 4.6) * s, tail)   # fin
+	_box_item(_prop_items, at + Vector3.UP * 2.0 * s + z_axis * 13.0 * s, x_axis, z_axis, Vector3(3.7, 1.2, 4.0) * s, tail)
 	for side: float in [-1.0, 1.0]:
-		_box_item(_prop_items, at + Vector3.UP * 0.9 + x_axis * (side * 5.2) - z_axis * 1.5, x_axis, z_axis,
-			Vector3(1.9, 1.9, 3.8), Color(0.72, 0.73, 0.75))
+		_box_item(_prop_items, at + Vector3.UP * 0.9 * s + x_axis * (side * 5.2 * s) - z_axis * 1.5 * s, x_axis, z_axis,
+			Vector3(1.9, 1.9, 3.8) * s, Color(0.72, 0.73, 0.75))
 
 
 func _plan_fence(i: int, front: Vector2i, depth: float) -> void:
