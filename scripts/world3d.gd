@@ -106,7 +106,8 @@ enum Tile { EMPTY, ROAD, HOMES, SHOPS, INDUSTRY, POWER_PLANT, POWER_LINE, PARK,
 	INCINERATOR, DATA_CENTRE, GIGAFACTORY, TECH_CAMPUS, LAUNCH_SITE, AI_DATA_CENTRE,
 	COLLEGE, UNIVERSITY, RESEARCH_PARK,
 	PAINTED_LADIES, COIT_TOWER, FERRY_BUILDING, FINE_ARTS, TRANSAMERICA, SALESFORCE_TOWER,
-	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ }   # same order as simulation.gd
+	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ,
+	CONVENTION_CENTRE, SHOPPING_MALL, ARENA, ARCOLOGY }   # same order as simulation.gd
 
 const PADDING := 40            # tiles of scenery drawn beyond each map edge
 const ROAD_HALF_WIDTH := 6.0   # metres (tarmac plus pavements)
@@ -1353,7 +1354,7 @@ func refresh_ground(layout_changed: bool = true) -> void:
 			var t := tiles[i]
 			var warn := Color(0, 0, 0, 0)
 			if ZONE_TINTS.has(t):
-				if not sim.has_road_access(i):
+				if not sim.has_road_access(i) and not sim.block_has_road(i):
 					warn.r = 1.0
 				elif power[i] == 0:
 					warn.g = 1.0   # (shown as a floating icon, see _build_alerts)
@@ -1377,6 +1378,10 @@ func refresh_ground(layout_changed: bool = true) -> void:
 				# built: the hover text says what's missing.)
 				var deal_k: int = sim._deal_at.get(i, -1)
 				if deal_k >= 0 and not sim.building_working(i) and not sim.deal_building(deal_k) and not sim.deal_repairing(deal_k):
+					warn.g = 1.0
+			elif sim.is_big(t):
+				# (One road for the whole building: only warn if it isn't working.)
+				if not sim.building_working(i):
 					warn.g = 1.0
 			elif sim.is_building(t):
 				if not sim.makes_power(t) and not sim.needs_nothing(t):
@@ -1504,7 +1509,11 @@ func refresh_buildings() -> void:
 		var walls_before := wall_list.size()
 		var roofs_before := roof_list.size()
 		_current_owner = i
-		if t == Tile.POWER_PLANT:
+		if sim.blocks[i] >= 0:
+			if sim.blocks[i] == i:
+				_plan_block(i, t, wall_list, roof_list, chimney_list)
+			# (a block's other tiles are drawn with it)
+		elif t == Tile.POWER_PLANT:
 			_plan_plant(i, wall_list, chimney_list)
 		elif t == Tile.ROAD and water[i] == 1:
 			_plan_bridge(i, wall_list, roof_list)
@@ -1715,6 +1724,9 @@ func _plan_lots() -> void:
 					var dk: int = sim._deal_at.get(i, -1)
 					kind = LOT_YARD if dk >= 0 and sim.deal_building(dk) else LOT_PARK
 					detail = PARK_LAWN
+		if sim.blocks[i] >= 0:
+			kind = _block_lot(t)
+			detail = 8 if kind == LOT_PLAZA else 0
 		_lot_kind[i] = kind
 		_lot_detail[i] = detail
 	# Parks: each tile picks a layout, knowing which of its sides join more park.
@@ -5900,6 +5912,312 @@ func _airport_ground(i: int) -> int:
 		AIRPORT_TERMINAL, AIRPORT_TOWER, AIRPORT_HANGAR, AIRPORT_CARGO, AIRPORT_FUEL:
 			return 7 + ns
 	return 4 + ns
+
+
+# ------------------------------------------------------------ blocks
+# One building on a square of plots (sim.blocks): four tower plots merged into
+# one (2 x 2), or a big building placed whole (convention centre, mall, arena,
+# arcology). Drawn once, from the block's top-left tile (its anchor), facing
+# the side with most street beside it.
+
+const MALL_STONE := Color(0.86, 0.82, 0.74)
+const MALL_ANCHORS := [Color(0.72, 0.36, 0.30), Color(0.30, 0.42, 0.56), Color(0.80, 0.70, 0.52)]
+const HALL_WHITE := Color(0.90, 0.90, 0.88)
+const ARENA_BOWL := Color(0.86, 0.86, 0.84)
+const ARENA_GLASS := Color(0.30, 0.40, 0.48)
+const ROOF_METAL := Color(0.62, 0.64, 0.66)
+const FLAG_COLOURS := [Color(0.80, 0.18, 0.16), Color(0.16, 0.34, 0.66), Color(0.95, 0.80, 0.25), Color(0.20, 0.55, 0.35)]
+
+
+func _block_lot(t: int) -> int:
+	# The ground under a block (see _plan_lots).
+	if t == Tile.SHOPPING_MALL:
+		return LOT_CAR_PARK
+	if t == Tile.CONVENTION_CENTRE or t == Tile.ARENA:
+		return LOT_CIVIC
+	return LOT_PLAZA
+
+
+func _block_frame(a: int) -> Dictionary:
+	# The block's middle, size and front (the side with most street along it).
+	var n: int = sim.footprint(sim.tiles[a])
+	var x0 := a % map_w
+	var y0 := a / map_w
+	var best := Vector2i(0, 1)
+	var most := -1
+	for d: Vector2i in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+		var roads := 0
+		for k in n:
+			var p := Vector2i(x0 + (n if d.x > 0 else -1 if d.x < 0 else k), y0 + (n if d.y > 0 else -1 if d.y < 0 else k))
+			if _is_road(p) and _road_kind(p) != Settings.MOTORWAY:
+				roads += 1
+		if roads > most:
+			most = roads
+			best = d
+	var c0 := tile_centre(Vector2i(x0, y0))
+	var mid := c0 + Vector2(cell, cell) * (n - 1) * 0.5
+	return {"mid": mid, "size": cell * n, "front": best}
+
+
+func _block_point(f: Dictionary, along: float, back: float) -> Vector2:
+	# A point on the block: `along` metres to the side of its middle, `back` metres from its front.
+	var fwd := Vector2(f["front"])
+	var front_edge: Vector2 = f["mid"] + fwd * (float(f["size"]) * 0.5)
+	return front_edge + Vector2(-fwd.y, fwd.x) * along - fwd * back
+
+
+func _block_spot(f: Dictionary, along: float, back: float, w: float, d: float) -> Dictionary:
+	# Like _place, for a block.
+	var fwd := Vector2(f["front"])
+	var away := -fwd
+	var across := Vector2(away.y, -away.x)
+	var mid := _block_point(f, along, back + d * 0.5)
+	var base := INF
+	var top := -INF
+	for sx: float in [-0.5, 0.5]:
+		for sz: float in [-0.5, 0.5]:
+			var q: Vector2 = mid + across * (w * sx) + away * (d * sz)
+			var corner := height_at(q.x, q.y)
+			base = minf(base, corner)
+			top = maxf(top, corner)
+	base = maxf(base, 0.3) - 0.3
+	return {"pos": Vector3(mid.x, base, mid.y), "x": Vector3(away.y, 0.0, -away.x), "z": Vector3(away.x, 0.0, away.y),
+		"rise": maxf(top, 0.3) - 0.3 - base, "ground": maxf(height_at(mid.x, mid.y), 0.0)}
+
+
+func _block_slab(f: Dictionary, along: float, back: float, w: float, d: float, colour: Color) -> void:
+	var spot := _block_spot(f, along, back, w, d)
+	var b3 := Basis(spot["x"] * w, Vector3.UP * (float(spot["rise"]) + 0.45), spot["z"] * d)
+	_paving_items.append([Transform3D(b3, spot["pos"]), Color(colour, _surface_of(colour))])
+
+
+func _block_box(f: Dictionary, along: float, back: float, up: float, size: Vector3, colour: Color) -> void:
+	# A plain box (props: flat colour), its base `up` metres above the ground.
+	var spot := _block_spot(f, along, back, size.x, size.z)
+	var at: Vector3 = spot["pos"]
+	_box_item(_prop_items, at + Vector3.UP * (up + float(spot["rise"])), spot["x"], spot["z"], size, colour)
+
+
+func _block_tree(f: Dictionary, along: float, back: float, tall: float, kind: int) -> void:
+	_extra_trees.append([_block_point(f, along, back), tall, kind])
+
+
+func _block_cars(f: Dictionary, along: float, back: float, w: float, rows: int, up: float,
+		rng: RandomNumberGenerator, chance: float = 0.7) -> void:
+	# Rows of parked cars (on the ground or a deck `up` metres high), noses alternating.
+	var spot := _block_spot(f, 0.0, 0.0, 1.0, 1.0)
+	var z_axis: Vector3 = spot["z"]
+	for r in rows:
+		for k in int(w / 2.8):
+			if rng.randf() > chance:
+				continue
+			var p := _block_point(f, along - w * 0.5 + 1.4 + k * 2.8, back + r * 8.0 + 2.4)
+			var y := maxf(height_at(p.x, p.y), 0.0) + up
+			_airport_car(Vector3(p.x, y, p.y), z_axis if r % 2 == 0 else -z_axis,
+				CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+
+
+func _plan_block(a: int, t: int, wall_list: Array, roof_list: Array, chimney_list: Array) -> void:
+	var f := _block_frame(a)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = a * 7919 + t
+	match t:
+		Tile.OFFICES:
+			_plan_merged_offices(f, sim.block_stage(a), rng, wall_list, chimney_list, roof_list)
+		Tile.HOMES:
+			_plan_merged_homes(f, sim.block_stage(a), rng, wall_list, chimney_list, roof_list)
+		Tile.SHOPS:
+			_plan_merged_shops(f, sim.block_stage(a), rng, wall_list, chimney_list, roof_list)
+		Tile.CONVENTION_CENTRE:
+			_plan_convention_centre(f, rng, wall_list, roof_list)
+		Tile.ARENA:
+			_plan_arena(f, rng, chimney_list)
+		Tile.SHOPPING_MALL:
+			_plan_mall(f, rng, wall_list, roof_list)
+		Tile.ARCOLOGY:
+			_plan_arcology(f, rng, wall_list, roof_list, chimney_list)
+
+
+func _merged_storeys(s: int, rng: RandomNumberGenerator) -> int:
+	# A merged tower is taller than its plots' towers were.
+	match s:
+		6:
+			return rng.randi_range(22, 28)
+		7:
+			return rng.randi_range(32, 38)
+		8:
+			return rng.randi_range(46, 54)
+	return rng.randi_range(66, 80)
+
+
+func _plan_merged_offices(f: Dictionary, s: int, rng: RandomNumberGenerator, wall_list: Array,
+		chimney_list: Array, roof_list: Array) -> void:
+	# A headquarters: a glass podium across the block, a plaza in front and one big tower.
+	var colour := _pick(rng, GLASS_TINTS)
+	var accent := colour.darkened(0.35) if rng.randf() < 0.5 else _pick(rng, SPANDRELS)
+	_block_slab(f, 0.0, 0.0, 98.0, 98.0, PAVEMENT)
+	var podium := _block_spot(f, 0.0, 22.0, 90.0, 70.0)
+	_add_block(podium, 90.0, 70.0, 16.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	_block_box(f, 0.0, 19.0, 6.0, Vector3(40.0, 0.6, 4.0), TRIM)                  # canopy over the doors
+	for along: float in [-38.0, -22.0, 22.0, 38.0]:
+		_block_tree(f, along, 9.0, rng.randf_range(8.0, 11.0), TreeKind.BROADLEAF)
+	var storeys := _merged_storeys(s, rng)
+	var tw := 44.0 if s < 9 else 48.0
+	var td := 36.0 if s < 9 else 40.0
+	var tiers: Array = [[tw, td, 0.5, 0.0], [tw * 0.84, td * 0.86, 0.28, 0.0], [tw * 0.66, td * 0.7, 0.22, 0.0]]
+	if s >= 9:
+		tiers = [[tw, td, 0.38, 0.0], [tw * 0.84, td * 0.86, 0.28, 0.0], [tw * 0.66, td * 0.7, 0.2, 0.0],
+			[tw * 0.46, td * 0.52, 0.14, 0.0]]
+	var base := _block_spot(f, rng.randf_range(-8.0, 8.0), 28.0, tw, td)
+	var at: Vector3 = base["pos"]
+	at.y += 16.0
+	_stack_tower(at, base["x"], base["z"], tiers, storeys, 3.6, "glass_floor",
+		"crown_spire" if s >= 8 else "crown_slope", colour, accent, STYLE_GLASS, false, wall_list, chimney_list, true)
+
+
+func _plan_merged_homes(f: Dictionary, s: int, rng: RandomNumberGenerator, wall_list: Array,
+		chimney_list: Array, roof_list: Array) -> void:
+	# A perimeter block of flats round a garden court, with a tower at one corner.
+	var colour: Color = TOWER_RENDER[rng.randi_range(0, TOWER_RENDER.size() - 1)]
+	var accent: Color = TOWER_PANELS[rng.randi_range(0, TOWER_PANELS.size() - 1)]
+	var wing_h := 3.2 * (8 + mini(s - 6, 3) * 2) + 0.6
+	_block_slab(f, 0.0, 0.0, 98.0, 4.0, PAVEMENT)
+	_block_slab(f, 0.0, 22.0, 60.0, 54.0, LAWN)                               # the court
+	for spot: Array in [[0.0, 4.0, 92.0, 18.0], [0.0, 76.0, 92.0, 18.0], [-37.0, 22.0, 18.0, 54.0],
+			[37.0, 22.0, 18.0, 54.0]]:
+		var wing := _block_spot(f, spot[0], spot[1], spot[2], spot[3])
+		_add_block(wing, spot[2], spot[3], wing_h, colour, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+	for k in 6:
+		_block_tree(f, rng.randf_range(-24.0, 24.0), rng.randf_range(28.0, 70.0), rng.randf_range(7.0, 11.0),
+			TreeKind.PALM if k % 3 == 0 else TreeKind.BROADLEAF)
+	_block_box(f, 0.0, 44.0, 0.0, Vector3(14.0, 0.5, 7.0), Color(0.36, 0.62, 0.74))   # a pool
+	if s >= 7:
+		var side := -1.0 if rng.randf() < 0.5 else 1.0
+		var tower := _block_spot(f, side * 30.0, 4.0, 30.0, 24.0)
+		var at: Vector3 = tower["pos"]
+		at.y += wing_h
+		var storeys := _merged_storeys(s, rng) - 8
+		var tiers: Array = [[30.0, 24.0, 0.7, 0.0], [24.0, 20.0, 0.3, 0.0]]
+		_stack_tower(at, tower["x"], tower["z"], tiers, storeys, 3.2, "tower_band", "modern_top", colour, accent,
+			STYLE_MODERN, true, wall_list, chimney_list, s >= 8)
+
+
+func _plan_merged_shops(f: Dictionary, s: int, rng: RandomNumberGenerator, wall_list: Array,
+		chimney_list: Array, roof_list: Array) -> void:
+	# A town-centre shopping centre with parking on its roof, and a hotel tower above.
+	_block_slab(f, 0.0, 0.0, 98.0, 6.0, PAVEMENT)
+	var centre := _block_spot(f, 0.0, 6.0, 92.0, 88.0)
+	_add_block(centre, 92.0, 88.0, 14.0, MALL_STONE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+	var fascia: Color = MALL_ANCHORS[rng.randi_range(0, MALL_ANCHORS.size() - 1)]
+	_block_box(f, 0.0, 5.0, 9.0, Vector3(70.0, 3.0, 1.2), fascia)
+	_block_box(f, 0.0, 4.0, 5.0, Vector3(30.0, 0.5, 4.0), TRIM)                   # canopy over the doors
+	_block_box(f, 0.0, 10.0, 14.0, Vector3(88.0, 0.3, 80.0), CAR_PARK)            # the roof car park
+	_block_cars(f, -14.0, 16.0, 56.0, 8, 14.6, rng, 0.55)
+	if s >= 7:
+		var colour := _pick(rng, GLASS_TINTS)
+		var tower := _block_spot(f, 28.0, 46.0, 30.0, 22.0)
+		var at: Vector3 = tower["pos"]
+		at.y += 14.0
+		var tiers: Array = [[30.0, 22.0, 0.75, 0.0], [24.0, 18.0, 0.25, 0.0]]
+		_stack_tower(at, tower["x"], tower["z"], tiers, _merged_storeys(s, rng) - 6, 3.4, "glass_floor",
+			"crown_slope", colour, colour.darkened(0.35), STYLE_GLASS, false, wall_list, chimney_list, s >= 8)
+
+
+func _plan_convention_centre(f: Dictionary, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array) -> void:
+	# A long exhibition hall under a stepped white roof, a tall glass lobby in front, flags.
+	_block_slab(f, 0.0, 0.0, 98.0, 20.0, PAVEMENT)
+	var hall := _block_spot(f, 0.0, 34.0, 92.0, 60.0)
+	_add_block(hall, 92.0, 60.0, 18.0, HALL_WHITE, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+	for k in 4:                                    # the roof: white shells, one behind another, stepping up
+		_block_box(f, 0.0, 36.0 + k * 14.0, 18.0, Vector3(94.0, 3.0 + k * 1.6, 13.0), HALL_WHITE.lightened(0.05))
+		_block_box(f, 0.0, 49.0 + k * 14.0, 18.0, Vector3(92.0, 3.0 + k * 1.6, 0.8), GLASS_FRAME)
+	var lobby := _block_spot(f, 0.0, 16.0, 70.0, 18.0)
+	_add_block(lobby, 70.0, 18.0, 22.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	_block_box(f, 0.0, 12.0, 22.0, Vector3(80.0, 1.2, 26.0), HALL_WHITE)            # a thin roof over the lobby
+	for k in 8:
+		var along := -35.0 + k * 10.0
+		_block_box(f, along, 4.0, 0.0, Vector3(0.25, 12.0, 0.25), LAMP_GREY)       # flag poles
+		_block_box(f, along + 0.9, 4.0, 9.0, Vector3(1.6, 2.6, 0.08), FLAG_COLOURS[k % FLAG_COLOURS.size()])
+	for along: float in [-44.0, 44.0]:
+		_block_tree(f, along, 10.0, rng.randf_range(8.0, 11.0), TreeKind.PALM)
+
+
+func _plan_arena(f: Dictionary, rng: RandomNumberGenerator, chimney_list: Array) -> void:
+	# An indoor arena: a glass ring, a white bowl, a metal roof; a plaza and coach park.
+	_block_slab(f, 0.0, 0.0, 98.0, 98.0, PAVEMENT)
+	var spot := _block_spot(f, 0.0, 49.0, 1.0, 1.0)
+	var at: Vector3 = spot["pos"]
+	at.y = maxf(float(spot["ground"]), at.y)
+	_cylinder(chimney_list, at, 40.0, 8.0, ARENA_GLASS)
+	_cylinder(chimney_list, at + Vector3.UP * 8.0, 44.0, 12.0, ARENA_BOWL)
+	_cylinder(chimney_list, at + Vector3.UP * 20.0, 42.0, 1.2, ARENA_GLASS.darkened(0.3))
+	_cylinder(chimney_list, at + Vector3.UP * 21.2, 38.0, 3.5, ROOF_METAL)
+	_cylinder(chimney_list, at + Vector3.UP * 24.7, 26.0, 2.5, ROOF_METAL.lightened(0.1))
+	_cylinder(chimney_list, at + Vector3.UP * 27.2, 12.0, 1.5, ROOF_METAL.lightened(0.2))
+	for k in 6:
+		var along := -40.0 + k * 16.0
+		_block_box(f, along, 2.0, 0.0, Vector3(0.3, 7.0, 0.3), LAMP_GREY)
+	for along: float in [-46.0, 46.0]:
+		_block_tree(f, along, 6.0, rng.randf_range(7.0, 10.0), TreeKind.PALM)
+
+
+func _plan_mall(f: Dictionary, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array) -> void:
+	# A covered mall: a long glass-roofed arcade between two anchor stores, car
+	# parks in front and behind, and a tall sign by the road.
+	var a1: Color = MALL_ANCHORS[rng.randi_range(0, MALL_ANCHORS.size() - 1)]
+	var a2: Color = MALL_ANCHORS[(MALL_ANCHORS.find(a1) + 1) % MALL_ANCHORS.size()]
+	var arcade := _block_spot(f, 0.0, 50.0, 84.0, 44.0)
+	_add_block(arcade, 84.0, 44.0, 12.0, MALL_STONE, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+	_block_box(f, 0.0, 62.0, 12.0, Vector3(70.0, 4.0, 14.0), ARENA_GLASS)          # glass roof down the middle
+	_block_box(f, 0.0, 58.0, 12.0, Vector3(16.0, 7.0, 16.0), ARENA_GLASS.lightened(0.1))  # the dome over the court
+	for side: float in [-1.0, 1.0]:
+		var store := _block_spot(f, side * 56.0, 40.0, 30.0, 66.0)
+		_add_block(store, 30.0, 66.0, 15.0, a1 if side < 0.0 else a2, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+		_block_box(f, side * 56.0, 39.0, 9.0, Vector3(24.0, 4.0, 1.0), TRIM)      # its sign band
+	var entrance := _block_spot(f, 0.0, 44.0, 22.0, 8.0)
+	_add_block(entrance, 22.0, 8.0, 14.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	_block_slab(f, 0.0, 2.0, 146.0, 36.0, CAR_PARK)
+	_block_cars(f, 0.0, 4.0, 140.0, 4, 0.15, rng, 0.6)
+	_block_slab(f, 0.0, 112.0, 146.0, 36.0, CAR_PARK)
+	_block_cars(f, 0.0, 114.0, 140.0, 4, 0.15, rng, 0.45)
+	_block_box(f, -66.0, 1.0, 0.0, Vector3(1.2, 18.0, 1.2), LAMP_GREY)            # the sign by the road
+	_block_box(f, -66.0, 1.0, 12.0, Vector3(7.0, 5.0, 0.8), a1)
+	for k in 8:
+		_block_tree(f, -63.0 + k * 18.0, 39.0, rng.randf_range(6.0, 9.0), TreeKind.PALM if k % 2 == 0 else TreeKind.BROADLEAF)
+
+
+func _plan_arcology(f: Dictionary, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array,
+		chimney_list: Array) -> void:
+	# A city in one building: terraces stepping up, planted on every step, and a
+	# glass tower with a spire rising from the top.
+	_block_slab(f, 0.0, 0.0, 148.0, 148.0, PAVEMENT)
+	var up := 0.0
+	var tiers := [[136.0, 26.0], [108.0, 28.0], [82.0, 30.0], [58.0, 32.0]]
+	for k in tiers.size():
+		var size: float = tiers[k][0]
+		var h: float = tiers[k][1]
+		var spot := _raised(_block_spot(f, 0.0, 74.0 - size * 0.5, size, size), up)
+		_add_block(spot, size, size, h, CONCRETE.lightened(0.1) if k % 2 == 0 else Color(0.80, 0.78, 0.72),
+			STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+		if k < tiers.size() - 1:
+			# Gardens round the step to the next terrace.
+			var next: float = tiers[k + 1][0]
+			var ring := (size - next) * 0.5 - 1.0
+			for side: float in [-1.0, 1.0]:
+				_block_box(f, side * (size * 0.5 - ring * 0.5 - 0.5), 74.0 - size * 0.5 + 0.5, up + h,
+					Vector3(ring, 1.4, size - 1.0), HEDGE_GREEN.lightened(0.15))
+				_block_box(f, 0.0, 74.0 + side * (size * 0.5 - ring * 0.5 - 0.5) - ring * 0.5, up + h,
+					Vector3(size - 1.0, 1.4, ring), HEDGE_GREEN.lightened(0.15))
+		up += h
+	var tower := _block_spot(f, 0.0, 74.0 - 18.0, 36.0, 36.0)
+	var at: Vector3 = tower["pos"]
+	at.y += up
+	var glass := _pick(rng, GLASS_TINTS)
+	_stack_tower(at, tower["x"], tower["z"], [[36.0, 36.0, 0.6, 0.0], [28.0, 28.0, 0.4, 0.0]], 36, 3.6,
+		"glass_floor", "crown_spire", glass, glass.darkened(0.35), STYLE_GLASS, false, wall_list, chimney_list, true)
+	for k in 10:
+		var ang := k * TAU / 10.0
+		_block_tree(f, cos(ang) * 72.0, 74.0 + sin(ang) * 72.0, rng.randf_range(7.0, 10.0), TreeKind.BROADLEAF)
 
 
 func _airport_spot(i: int, airside: Vector2i, along: float, back: float, w: float, d: float) -> Dictionary:

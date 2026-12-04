@@ -1816,6 +1816,9 @@ func _guide_pages() -> Array:
 				"High-density plots can rise three more stages, into [b]skyscrapers[/b]. How tall grows with the town: about 25 storeys at %s people, 40 at %s, 60 and more at %s." % [thousands(Settings.HEIGHT_POP[7]), thousands(Settings.HEIGHT_POP[8]), thousands(Settings.HEIGHT_POP[9])],
 				"Skyscrapers need a working station or bus depot within %d tiles. In a town of %s, a few can rise on the best land outside a CBD too." % [Settings.SKYSCRAPER_TRANSIT, thousands(Settings.TALL_OUTSIDE_CBD_POP)],
 				"Land in a CBD is worth a little more."]],
+			["Merged towers", [
+				"In a town of %s, four neighbouring high-density plots of the same kind, all towers, may [b]join into one big building[/b]: a headquarters tower, a block of flats round a garden court, or a shopping centre with a hotel above. It holds %d%% more than the four did." % [thousands(Settings.MERGE_POP), roundi((Settings.MERGE_BONUS - 1.0) * 100.0)],
+				"It only happens when the town wants the space. Bulldozing any part takes down the whole building."]],
 			["Tech zone", [
 				"Its [b]offices and industry[/b] (any density) pay their own tax rate: set it in the City panel.",
 				"About %d points below the town's rate draws outside firms in. Start-ups want its empty office plots; big companies want its open land." % roundi(Settings.TECH_PULL_GAP * 100.0),
@@ -1858,6 +1861,10 @@ func _guide_pages() -> Array:
 			["Landmarks", [
 				"San Francisco's landmarks unlock as the town grows. You can build one of each.",
 				"Their [b]tourists[/b] want shops, and they make the town more appealing."]],
+			["Big buildings", [
+				"Each takes a square of plots: pick it and click where its middle goes. It needs a road beside it and power.",
+				"[b]Shopping mall[/b] (from %s people): 900 shop jobs under one roof. [b]Arena[/b] (from %s): a big lift to happiness. [b]Convention centre[/b] (from %s): visitors for the shops." % [unlock.call("shopping_mall"), unlock.call("arena"), unlock.call("convention_centre")],
+				"[b]Arcology[/b] (from %s): a city in one building, homes for 8,000 and 3,000 jobs. It fills as people want to move in." % unlock.call("arcology")]],
 			["Over the water", [
 				"[b]Golden Gate Bridge[/b] (from %s people): pick it, then click one of your bridges at least %d m long." % [unlock.call("golden_gate"), Settings.GOLDEN_GATE_MIN_TILES * 50],
 				"[b]Alcatraz[/b] (from %s): out on the water, at least %d m from any shore. It draws more visitors if you have the Ferry Building." % [unlock.call("alcatraz"), Settings.ALCATRAZ_OFFSHORE * 50]]]]},

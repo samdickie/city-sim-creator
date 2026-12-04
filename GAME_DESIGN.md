@@ -89,6 +89,14 @@ Build a thriving town on a blank map of the Bay Area's real land and coastline. 
 - - Skyscrapers also need land value (0.72 / 0.8 / 0.9 for stage 9) and a working railway station or bus depot within 600 m.
 - Height comes with the town's size (Nov 2026): stage 7 towers at 8,000 people, stage 8 landmark towers at 25,000, and stage 9 supertall towers (56-76 storeys, 800 residents or 400-650 jobs, stepping in three times to a spire) at 60,000. Outside a CBD, high-density plots can reach stage 7 once the town has 25,000 people. Only a few plots become supertalls (a 15% chance each time one could). When homes, shops or offices are short of space, the land value needed to build taller drops by up to 0.1. The news marks each new height. Each stands on a three-storey podium (glass, or classical with shopfronts) with a planted plaza behind.
 
+
+## Merged towers and big buildings (Dec 2026)
+- **Merged towers:** in a town of 15,000, four neighbouring high-density plots of the same kind (homes, shops or offices), all towers, may join into one building on a 100 x 100 m block: a headquarters tower on a glass podium, flats round a garden court with a corner tower, or a shopping centre with parking on its roof and a hotel tower. Each plot then holds 35% more. A month's chance is 8%, and only when the town wants the space it adds. Bulldozing any part takes the whole building down.
+- **Big buildings** (Build menu, Big buildings), each on a square of plots, placed with one click centred on the mouse, whole or not at all, needing a road beside it and power:
+  - Shopping mall (3 x 3, £18,000, from 15,000 people): 900 shop jobs, car parks front and back.
+  - Arena (2 x 2, £24,000, from 20,000, one only): a big lift to happiness and some visitors.
+  - Convention centre (2 x 2, £30,000, from 25,000, one only): visitors for the shops, land value round it.
+  - Arcology (3 x 3, £405,000, upkeep £2,500, from 80,000, one only): homes for 8,000 and 3,000 jobs (shops and offices); it fills by up to 4% a month as people want to move in.
 ## Building models
 - Low-rise buildings are detailed 3D models made in Blender by `tools/make_buildings.py` (saved to `assets/models/*.glb`): villa, bungalow (dormers), terrace of three, tenements (3 and 4 storeys, canted bays, close door, cornice, chimney stacks), shop parades (one storey, or two with flats and a slate roof) and sandstone shops with flats (2-4 storeys, flat roof with lift housing and vents).
 - Details are real geometry: sash windows with frames and glazing bars, stone sills, lintels and surrounds, bay windows, doors with fanlights and steps, skews, gutters, chimney pots, shopfronts with fascias and awnings.

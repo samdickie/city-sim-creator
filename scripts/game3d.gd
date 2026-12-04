@@ -32,9 +32,10 @@ enum Tile { EMPTY, ROAD, HOMES, SHOPS, INDUSTRY, POWER_PLANT, POWER_LINE, PARK,
 	INCINERATOR, DATA_CENTRE, GIGAFACTORY, TECH_CAMPUS, LAUNCH_SITE, AI_DATA_CENTRE,
 	COLLEGE, UNIVERSITY, RESEARCH_PARK,
 	PAINTED_LADIES, COIT_TOWER, FERRY_BUILDING, FINE_ARTS, TRANSAMERICA, SALESFORCE_TOWER,
-	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ }   # same order as simulation.gd
+	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ,
+	CONVENTION_CENTRE, SHOPPING_MALL, ARENA, ARCOLOGY }   # same order as simulation.gd
 enum Tool { ROAD, HOMES, SHOPS, INDUSTRY, BULLDOZE, POWER, UTILITY, PARK, GRID, SERVICE, LEISURE, TRANSPORT,
-	DISTRICT, OFFICES, LANDMARK, DEAL, EDUCATION, RECLAIM }   # DEAL: placing a company's data centre (not in the Build menu)
+	DISTRICT, OFFICES, LANDMARK, DEAL, EDUCATION, RECLAIM, BIG }   # DEAL: placing a company's data centre (not in the Build menu)
 
 const TOOL_NAMES := {
 	Tool.ROAD: "Road",
@@ -55,6 +56,7 @@ const TOOL_NAMES := {
 	Tool.DEAL: "Data centre",
 	Tool.EDUCATION: "Education",
 	Tool.RECLAIM: "Reclaim land",
+	Tool.BIG: "Big buildings",
 }
 const TOOL_KEYS := {
 	Tool.ROAD: "1", Tool.HOMES: "2", Tool.SHOPS: "3", Tool.INDUSTRY: "4", Tool.BULLDOZE: "5",
@@ -77,6 +79,8 @@ const GROUPS := {
 	Tool.LEISURE: [Tile.WOODLAND, Tile.GOLF, Tile.LIBRARY, Tile.MUSEUM, Tile.STADIUM, Tile.MARINA, Tile.TOWN_HALL],
 	Tool.TRANSPORT: [Tile.BUS_DEPOT, Tile.STATION, Tile.HARBOUR, Tile.AIRPORT],
 	Tool.EDUCATION: [Tile.COLLEGE, Tile.UNIVERSITY, Tile.RESEARCH_PARK],
+	# One building on a square of plots, unlocked as the town grows (Settings "footprint").
+	Tool.BIG: [Tile.SHOPPING_MALL, Tile.ARENA, Tile.CONVENTION_CENTRE, Tile.ARCOLOGY],
 	# San Francisco's landmarks (the eight world ones, Big Ben to the Empire State, still
 	# load and work in old cities, but are no longer in the menu).
 	Tool.LANDMARK: [Tile.PAINTED_LADIES, Tile.COIT_TOWER, Tile.FERRY_BUILDING, Tile.FINE_ARTS, Tile.TRANSAMERICA,
@@ -110,6 +114,7 @@ const TOOL_COLOURS := {
 	Tool.DEAL: Color(0.16, 0.76, 0.78),
 	Tool.EDUCATION: Color(0.55, 0.45, 0.90),
 	Tool.RECLAIM: Color(0.86, 0.72, 0.42),
+	Tool.BIG: Color(0.90, 0.50, 0.42),
 }
 const TILE_NAMES := {
 	Tile.EMPTY: "Open land",
@@ -692,7 +697,62 @@ func _update_drag() -> void:
 		hud.show_info("%s, %s. Release to build, Esc to cancel." % [what, Hud.money_text(total)])
 
 
+func _placing_big() -> bool:
+	return GROUPS.has(current_tool) and sim.is_big(_target_tile())
+
+
+func _finish_big() -> void:
+	# A big building goes down whole or not at all, as one undo step.
+	var t := _target_tile()
+	var label := _name_of(t)
+	var n := sim.footprint(t)
+	var why := ""
+	if drag_plan.size() != n * n:
+		why = "it needs %d x %d plots" % [n, n]
+	for p in drag_plan:
+		if why != "":
+			break
+		why = _why_cant_build(p, false)
+		if why == "-":
+			why = "the %d x %d plots must be clear of roads and power" % [n, n]
+	var cost := 0
+	for p in drag_plan:
+		cost += _tool_cost(p)
+	if why == "" and cost > sim.money:
+		why = "not enough money: it costs %s" % Hud.money_text(cost)
+	if why != "":
+		hud.flash("%s: %s. Nothing built." % [label, why.trim_suffix(".")])
+		_cancel_drag()
+		return
+	var before := {}
+	var spots: Array[int] = []
+	var olds: Array[int] = []
+	for p in drag_plan:
+		var i := p.y * map_w + p.x
+		before[i] = sim.tile_state(i)
+		spots.append(i)
+		olds.append(sim.tiles[i])
+	var top_left: Vector2i = drag_plan[0]
+	drag_plan.clear()
+	world.set_preview([], Color.WHITE)
+	sim.money -= cost
+	sim.place_big(top_left.y * map_w + top_left.x, t)
+	_remember(label, before, cost)
+	sim.recount()
+	var said := sim.react_to_drag(spots, olds)
+	if said >= 0:
+		_undo.back()["reaction"] = said
+	hud.flash("%s built." % label)
+	_ground_dirty = true
+	_buildings_dirty = true
+	_refresh_hud()
+	_show_reactions()
+
+
 func _finish_drag() -> void:
+	if _placing_big():
+		_finish_big()
+		return
 	var too_small := _too_small()
 	if too_small != "":
 		hud.flash("%s: %s. Nothing built." % ["Not right for the data centre" if current_tool == Tool.DEAL
@@ -709,9 +769,15 @@ func _finish_drag() -> void:
 	var money_before := sim.money
 	var what := _tool_label()
 	var spots: Array[int] = []
+	var states := {}                   # (all taken first: clearing part of a big building clears the rest)
+	for p in drag_plan:
+		states[p] = sim.tile_state(p.y * map_w + p.x)
 	for p in drag_plan:
 		var i := p.y * map_w + p.x
-		var state := sim.tile_state(i)
+		var state: PackedByteArray = states[p]
+		if sim.tiles[i] == Tile.EMPTY and state[0] != Tile.EMPTY:
+			before[i] = state          # (cleared along with the rest of its building)
+			continue
 		if _apply_tool(p):
 			built += 1
 			before[i] = state
@@ -942,7 +1008,9 @@ func _plan_tiles(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
 			return _l_path(a, b)
 		Tool.GRID:
 			return _grid_tiles(a, b)
-		Tool.BULLDOZE, Tool.DISTRICT, Tool.DEAL, Tool.RECLAIM:
+		Tool.BULLDOZE:
+			return _with_blocks(_box(a, b))
+		Tool.DISTRICT, Tool.DEAL, Tool.RECLAIM:
 			return _box(a, b)
 	if GROUPS.has(current_tool):
 		# Power lines run like roads; farms, landfill, woodland and golf courses are dragged
@@ -952,11 +1020,36 @@ func _plan_tiles(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
 			return _l_path(a, b)
 		if bool(sim.info(t).get("area", false)):
 			return _box(a, b)
+		if sim.is_big(t):
+			# A square of plots, centred on the mouse (top-left first: see _finish_big).
+			var n := sim.footprint(t)
+			var tl := b - Vector2i((n - 1) / 2, (n - 1) / 2)
+			tl = Vector2i(clampi(tl.x, 0, map_w - n), clampi(tl.y, 0, map_h - n))
+			return _box(tl, tl + Vector2i(n - 1, n - 1))
 		return [b]
 	# Zones and parks.
 	if sim.tiles[a.y * map_w + a.x] == Tile.ROAD:
 		return _roadside(a, b)
 	return _box(a, b)
+
+
+func _with_blocks(plan: Array[Vector2i]) -> Array[Vector2i]:
+	# The plan plus every tile of any block it touches (a big building or merged
+	# tower comes down whole, so undo can put all of it back).
+	var seen := {}
+	for p in plan:
+		seen[p] = true
+	var out: Array[Vector2i] = plan.duplicate()
+	for p in plan:
+		var a: int = sim.blocks[p.y * map_w + p.x]
+		if a < 0:
+			continue
+		for k: int in sim.block_tiles(a):
+			var q := Vector2i(k % map_w, k / map_w)
+			if not seen.has(q):
+				seen[q] = true
+				out.append(q)
+	return out
 
 
 func _box(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
@@ -1086,6 +1179,8 @@ func _why_cant_build(p: Vector2i, check_money: bool = true) -> String:
 		if here == Tile.EMPTY:
 			return "-"
 	else:
+		if sim.is_big(here) and here != _target_tile():
+			return "Bulldoze the %s first." % _name_of(here).to_lower()
 		if here == _target_tile():
 			# Same zone again does nothing, unless it changes the density
 			# (or, for a road, makes it another kind of road).
@@ -1220,6 +1315,8 @@ func _cost_of(t: int) -> int:
 			else Settings.SERVICE_COSTS[sim.service_of(t)]
 		return service_cost
 	var cost: int = sim.info(t).get("cost", 0)
+	if sim.is_big(t):
+		cost /= sim.footprint(t) * sim.footprint(t)     # (shared over its plots)
 	return cost
 
 
@@ -1332,7 +1429,8 @@ func _set_item(index: int, announce: bool = true) -> void:
 # Categories down the side of the Build menu: [id, name].
 const BUILD_CATEGORIES := [["all", "All"], ["zones", "Zones"], ["roads", "Roads"], ["power", "Power"],
 	["utilities", "Utilities"], ["services", "Services"], ["leisure", "Leisure"],
-	["transport", "Transport"], ["education", "Education"], ["landmarks", "Landmarks"], ["districts", "Districts"]]
+	["transport", "Transport"], ["education", "Education"], ["big", "Big buildings"], ["landmarks", "Landmarks"],
+	["districts", "Districts"]]
 # One-line descriptions for the menu (the hover tooltip has the full story).
 const SHORT := {
 	"homes_0": "Ranch houses and villas", "homes_1": "Townhouses up to apartments", "homes_2": "Flats and towers",
@@ -1362,6 +1460,8 @@ const SHORT := {
 	"transamerica": "The white pyramid", "salesforce_tower": "The tallest tower in town", "golden_gate": "Click one of your bridges to turn it red", "alcatraz": "The old prison on its rock", "college": "Turns residents into tech workers", "university": "Graduates, students and land value",
 	"research_park": "Labs that draw big companies", "cbd": "Skyscrapers allowed", "tech_zone": "Offices and industry, any density", "conservation": "Keeps the old town low",
 	"normal": "The usual height rules",
+	"shopping_mall": "900 shop jobs under one roof", "arena": "Concerts and games: happier people",
+	"convention_centre": "Trade fairs bring visitors", "arcology": "A city in one building",
 }
 
 
@@ -1381,7 +1481,8 @@ func _menu_entries() -> Array:
 	out.append(["reclaim", "roads", Tool.RECLAIM, -1, -1, Tile.EMPTY])
 	out.append(["bulldoze", "roads", Tool.BULLDOZE, -1, -1, Tile.EMPTY])
 	var group_cats := {Tool.POWER: "power", Tool.UTILITY: "utilities", Tool.SERVICE: "services",
-		Tool.LEISURE: "leisure", Tool.TRANSPORT: "transport", Tool.LANDMARK: "landmarks", Tool.EDUCATION: "education"}
+		Tool.LEISURE: "leisure", Tool.TRANSPORT: "transport", Tool.LANDMARK: "landmarks", Tool.EDUCATION: "education",
+		Tool.BIG: "big"}
 	for tool_id: int in group_cats:
 		if tool_id == Tool.LEISURE:
 			out.append(["park", "leisure", Tool.PARK, -1, -1, Tile.PARK])
@@ -1438,7 +1539,7 @@ func _menu_items() -> Array:
 			price = "Free"
 		elif sim.is_building(t) or sim.is_service(t) or t == Tile.POWER_LINE:
 			item_name = _name_of(t)
-			price = Hud.money_text(_cost_of(t))
+			price = Hud.money_text(int(sim.info(t)["cost"]) if sim.is_big(t) else _cost_of(t))
 			if sim.is_building(t):
 				about = sim.info(t).get("about", "")
 				var unlock: int = sim.info(t).get("unlock", 0)
@@ -1973,6 +2074,9 @@ func _tile_text(i: int) -> String:
 		kind += " (%s density)" % sim.density_name(i)
 	var text := "%s, level %d of %d%s: %s" % [kind, sim.levels[i], sim.level_cap(i),
 		_stage_words(t, sim.stage(i)), sim.zone_status(i)]
+	if sim.is_merged(i):
+		text += "\nJoined with its neighbours into one big building: it holds %d%% more" % \
+			roundi((Settings.MERGE_BONUS - 1.0) * 100.0)
 	if sim.is_abandoned(i):
 		# Boarded up: nobody lives or works here and it pays no tax.
 		text = "Abandoned — %s\n%s, level %d of %d%s: empty and boarded up, pays no tax (bulldoze it, or it's done up once things improve)" % [

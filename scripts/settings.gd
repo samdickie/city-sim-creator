@@ -413,6 +413,13 @@ const HEIGHT_POP := [0, 0, 0, 0, 0, 0, 0, 8000, 25000, 60000]
 const SUPERTALL_CHANCE := 0.15     # supertalls grow this much slower than other towers, so only a few go up
 const TALL_OUTSIDE_CBD_POP := 25000 # ...and in a town this big, high density outside a CBD may rise to stage 7 too
 const SKYSCRAPER_TRANSIT := 12      # skyscrapers need a working station or bus depot within this many tiles
+# Merged blocks: four neighbouring high-density plots of homes, shops or offices, all
+# towers (stage MERGE_STAGE or more), may join into one big building on a 2 x 2 block.
+const MERGE_POP := 15000            # once the town is this big
+const MERGE_STAGE := 6              # every plot at least towers
+const MERGE_BONUS := 1.35           # the block holds this much more than its four plots did
+const MERGE_CHANCE := 0.08          # chance a month for each block that could merge (and the town wants what it adds)
+const ARCOLOGY_FILL := 0.04         # an arcology fills by at most this share a month (as people want to move in)
 
 # --- Other buildings: power, utilities, leisure and transport ---
 # Each one: name, cost (per tile for "area" ones you drag over), monthly upkeep,
@@ -468,6 +475,21 @@ const BUILDINGS := {
 		"value": 0.03, "radius": 6, "bus": 14, "about": "Buses let plots up to 3 tiles from a road grow (within 700 m)"},
 	"station": {"name": "Railway station", "cost": 6000, "upkeep": 120, "uses_power": 4, "unlock": 2000,
 		"value": 0.08, "radius": 6, "visitors": 0.03, "about": "Visitors by train: more demand for shops, higher land value"},
+	# Big buildings: one building on a square of plots ("footprint" tiles a side), placed
+	# with a click and unlocked by the town's size. Effects count once per building.
+	"convention_centre": {"name": "Convention centre", "cost": 30000, "upkeep": 250, "uses_power": 3, "unlock": 25000,
+		"footprint": 2, "only_one": true, "value": 0.06, "radius": 8, "appeal": 0.02, "visitors": 0.03,
+		"about": "A great glass hall for trade fairs (2 x 2 plots): visitors fill the shops and hotels; best in a CBD"},
+	"shopping_mall": {"name": "Shopping mall", "cost": 18000, "upkeep": 60, "uses_power": 2, "unlock": 15000,
+		"footprint": 3, "shop_jobs": 900, "value": 0.03, "radius": 6, "appeal": 0.015,
+		"about": "A big covered mall with car parks (3 x 3 plots): 900 shop jobs under one roof, so fewer shops are needed elsewhere"},
+	"arena": {"name": "Arena", "cost": 24000, "upkeep": 200, "uses_power": 3, "unlock": 20000,
+		"footprint": 2, "only_one": true, "value": 0.03, "radius": 8, "appeal": 0.07, "visitors": 0.015,
+		"about": "An indoor arena for concerts and games (2 x 2 plots): a big boost to happiness"},
+	"arcology": {"name": "Arcology", "cost": 405000, "upkeep": 2500, "uses_power": 12, "unlock": 80000,
+		"footprint": 3, "only_one": true, "residents": 8000, "arcology_jobs": 3000, "value": 0.05, "radius": 6,
+		"appeal": 0.03,
+		"about": "A city in one building (3 x 3 plots): homes for 8,000 and 3,000 jobs, with its own shops and services. Fills up as people want to move in"},
 	"harbour": {"name": "Harbour", "cost": 7000, "upkeep": 120, "uses_power": 4, "unlock": 1000, "near_sea": true,
 		"value": -0.02, "radius": 3, "port_jobs": 80, "about": "Ships bring trade: more demand for industry"},
 	# Landmarks: famous buildings, one of each. They raise land value and appeal
