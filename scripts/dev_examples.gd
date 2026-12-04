@@ -386,6 +386,7 @@ func _check_load(id: String) -> void:
 var _deals_pending: Array = []      # [pop, kind, company, size, from, to]
 var _plants_pending: Array = []     # [pop, near, id]: plants built as the town needs them, by a road
 var _bay := false                   # building the Bay Area (the other examples are left as they were)
+var _big_pending: Array = []        # [id, top-left, size]: big buildings, plots cleared once each unlocks
 
 
 func _build_bay() -> void:
@@ -525,6 +526,9 @@ func _build_bay() -> void:
 	_later("museum", Vector2i(80, 54))                       # in Golden Gate Park
 	_later("town_hall", Vector2i(92, 44))
 	_later("stadium", Vector2i(113, 53))
+	# Big buildings: Moscone (SoMa), Chase Center (Mission Bay), Stanford Shopping Center.
+	_big_pending = [["convention_centre", Vector2i(107, 50), 2], ["arena", Vector2i(110, 56), 2],
+		["shopping_mall", Vector2i(134, 101), 3]]
 
 	# --- Silicon Valley's companies: letters the mayor says yes to, sites dragged out.
 	_deals_pending = [
@@ -569,6 +573,29 @@ func _build_unlocked() -> void:
 		else:
 			still.append(item)
 	_deals_pending = still
+	var big_later: Array = []
+	for item: Array in _big_pending:
+		var id: String = item[0]
+		var tl: Vector2i = item[1]
+		var n: int = item[2]
+		if sim.population < int(Settings.BUILDINGS[id].get("unlock", 0)):
+			big_later.append(item)
+			continue
+		# As a player would: clear the plots, then put the building down.
+		_build("bulldoze", tl, tl + Vector2i(n - 1, n - 1))
+		_build(id, tl + Vector2i((n - 1) / 2, (n - 1) / 2))
+		var i := tl.y * sim.w + tl.x
+		if sim.tiles[i] != int(Simulation.Tile[id.to_upper()]) or sim.blocks[i] != i:
+			var why := ""
+			game.call("_choose_item", id)
+			for dy: int in n:
+				for dx: int in n:
+					var q := tl + Vector2i(dx, dy)
+					why += " %s:%s" % [q, game.call("_why_cant_build", q, false)]
+			_problem("the %s didn't go at %s (%s)" % [id, tl, why])
+		else:
+			print("[examples]   month %d, %d people: %s at %s" % [sim.month, sim.population, id, tl])
+	_big_pending = big_later
 
 
 func _company(kind: String, company: String, size: int, from: Vector2i, to: Vector2i) -> void:
