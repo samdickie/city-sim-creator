@@ -218,6 +218,17 @@ var _service_mark_labels: Array[Label] = []
 var _toast: PanelContainer
 var message_label: Label
 var _message_time := 0.0
+# What residents said about the mayor's last decision (above the info card).
+const REACTION_SECONDS := 10.0
+var _reaction_card: PanelContainer
+var _reaction_title: Label
+var _reaction_quotes: VBoxContainer
+var _reaction_effect: Label
+var _reaction_time := 0.0
+var _reaction_id := -1
+var _reaction_tile := -1
+var _reactions_button: Button             # City panel: opens Records on what residents said
+var _letter_locals: Label                 # the letter card: what locals would think
 
 # Bottom right: map views.
 var _overlay_panel: PanelContainer
@@ -281,6 +292,14 @@ func _process(delta: float) -> void:
 			message_label.text = ""
 	_toast.visible = message_label.text != ""
 	_toast.modulate.a = clampf(_message_time / 0.35, 0.0, 1.0) if _message_time > 0.0 else 1.0
+	if _reaction_card.visible:
+		# (It waits while the mouse is over it, or a letter or Records is open.)
+		var over := _reaction_card.get_rect().has_point(_root.get_local_mouse_position())
+		if not over and not _card_open():
+			_reaction_time -= delta
+		_reaction_card.modulate.a = clampf(_reaction_time / 0.5, 0.0, 1.0)
+		if _reaction_time <= 0.0:
+			_reaction_card.visible = false
 	_layout()
 
 
@@ -384,6 +403,17 @@ func _layout() -> void:
 		_toast.size = Vector2.ZERO
 		_toast.position = Vector2(_info_panel.position.x + (card_w - _toast.size.x) * 0.5,
 			_info_panel.position.y - GAP - _toast.size.y)
+	if _reaction_card.visible:
+		var rw := minf(card_w, 480.0)
+		if _reaction_card.custom_minimum_size.x != rw:
+			_reaction_card.custom_minimum_size.x = rw
+			_reaction_title.custom_minimum_size.x = rw - 40.0
+			for line: Node in _reaction_quotes.get_children():
+				(line as Control).custom_minimum_size.x = rw - 40.0
+		_reaction_card.size = Vector2(rw, 0.0)
+		var above := _toast.position.y if _toast.visible else _info_panel.position.y
+		_reaction_card.position = Vector2(_info_panel.position.x + (card_w - rw) * 0.5,
+			above - GAP - _reaction_card.size.y)
 	# The New city dialog: centred.
 	if new_city_panel.visible:
 		new_city_panel.size = Vector2.ZERO
@@ -680,6 +710,10 @@ func _build_city_panel() -> void:
 	happiness_label = _label("", 13, TEXT)
 	happiness_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(happiness_label)
+	_reactions_button = _wide_button("What residents say", func(): open_records("residents"))
+	_reactions_button.tooltip_text = "What people made of what you built and agreed to lately"
+	_reactions_button.visible = false
+	box.add_child(_reactions_button)
 
 	box.add_child(_divider())
 	box.add_child(_caption("Services"))
@@ -1083,6 +1117,97 @@ func _build_info() -> void:
 	_toast.visible = false
 	message_label = _label("", 14, WARN, true)
 	_toast.add_child(message_label)
+	_build_reaction_card()
+
+
+func _build_reaction_card() -> void:
+	# What residents say about something the mayor just did: a headline, two
+	# quotes and the effect on happiness. Click it to look at the place.
+	_reaction_card = _panel(_root)
+	_reaction_card.visible = false
+	_reaction_card.tooltip_text = "Click to look at the place"
+	_reaction_card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_reaction_card.gui_input.connect(_reaction_clicked)
+	var box := _vbox(_reaction_card, 4)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var head := _hbox(box, 8)
+	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var icon := _icon_rect("people", 18, ACCENT)
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_child(icon)
+	var who := _label("What residents say", 12, TEXT_DIM, true)
+	who.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(who)
+	var close := _icon_button("close", "Close", false)
+	close.theme_type_variation = "Flat"
+	close.custom_minimum_size = Vector2(24, 24)
+	close.pressed.connect(func(): _reaction_card.visible = false)
+	head.add_child(close)
+	_reaction_title = _label("", 14, TEXT, true)
+	_reaction_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_reaction_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(_reaction_title)
+	_reaction_quotes = _vbox(box, 3)
+	_reaction_quotes.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reaction_effect = _label("", 12, TEXT_DIM, true)
+	_reaction_effect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(_reaction_effect)
+
+
+func show_reaction(r: Dictionary) -> void:
+	_reaction_id = int(r.get("id", -1))
+	_reaction_tile = int(r.get("tile", -1))
+	_reaction_title.text = String(r.get("headline", ""))
+	for child: Node in _reaction_quotes.get_children():
+		_reaction_quotes.remove_child(child)
+		child.queue_free()
+	var lw := maxf(_reaction_card.custom_minimum_size.x, 360.0) - 40.0
+	for q in r.get("quotes", []):
+		var line := _label(String(q), 13, TEXT)
+		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		line.custom_minimum_size.x = lw
+		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_reaction_quotes.add_child(line)
+	var effect: float = r.get("effect", 0.0)
+	_reaction_effect.text = reaction_effect_text(effect)
+	_reaction_effect.add_theme_color_override("font_color", reaction_colour(effect))
+	_reaction_card.tooltip_text = "Click to look at the place" if _reaction_tile >= 0 else ""
+	_reaction_card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _reaction_tile >= 0 else Control.CURSOR_ARROW
+	_reaction_card.modulate.a = 1.0
+	_reaction_card.visible = true
+	_reaction_time = REACTION_SECONDS
+
+
+func hide_reaction(id: int) -> void:
+	if id == _reaction_id:
+		_reaction_card.visible = false
+
+
+func reaction_shown() -> bool:
+	return _reaction_card != null and _reaction_card.visible
+
+
+func _reaction_clicked(event: InputEvent) -> void:
+	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed \
+			and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		if _reaction_tile >= 0:
+			show_tile.emit(_reaction_tile)
+		_reaction_card.visible = false
+
+
+static func reaction_effect_text(effect: float) -> String:
+	# "Happiness -2% (fading over a year)": appeal points as happiness.
+	var pct := effect / 3.0 * 100.0
+	if absf(pct) < 0.5:
+		return "No change to happiness"
+	return "Happiness %s%d%%, fading over %d months" % ["+" if pct > 0.0 else "-", roundi(absf(pct)), Settings.REACTION_MONTHS]
+
+
+static func reaction_colour(effect: float) -> Color:
+	if absf(effect) < 0.015:
+		return TEXT_DIM
+	return GOOD if effect > 0.0 else BAD
 
 
 func show_info(text: String) -> void:
@@ -1599,7 +1724,12 @@ func _guide_pages() -> Array:
 			["Happiness (top right)", [
 				"Built from [b]taxes against services[/b], services, jobs, homes, rubbish, power, water, pollution and leisure (and, with big tech, fairness, bills and the cost of living).",
 				"Below [b]50%[/b] nobody moves in. Below [b]33%[/b] people start to leave, the worst-served areas first.",
-				"Open the City panel (click the strip, top right) to see which parts are pulling it down."]]]},
+				"Open the City panel (click the strip, top right) to see which parts are pulling it down."]],
+			["What residents say", [
+				"Build something people mind near their homes (industry, a power plant, a landfill, an airport, a motorway, a company's site) and the neighbours [b]speak up[/b]: a card shows what they say.",
+				"They [b]like[/b] parks, schools, hospitals, police, fire stations, libraries and transport near them, and they [b]miss[/b] them if you knock them down.",
+				"Your answers to companies' letters get a reaction from the whole town too. The letter card says what locals think before you answer.",
+				"Each reaction moves happiness a little, then [b]fades over %d months[/b]. Undo takes it back. City panel > What residents say lists them all." % Settings.REACTION_MONTHS]]]},
 
 		{"id": "money", "title": "Money", "icon": "pound",
 		"short": "Taxes come in every month and running costs go out. Keep the balance above zero: with no money left you can't build.",
@@ -1654,7 +1784,8 @@ func _guide_pages() -> Array:
 				"[b]Raised by[/b] the sea, parks, woodland, shops, landmarks and being in a CBD.",
 				"[b]Lowered by[/b] industry, power plants, pollution, landfill, motorway noise and abandoned buildings.",
 				"Homes within %d m of a [b]data centre[/b] are worth less: its cooling fans hum day and night." % (Settings.DC_HUM_RADIUS * 50),
-				"Scarce homes push prices up; a big tech campus pushes them up further."]],
+				"Scarce homes push prices up; a big tech campus pushes them up further.",
+				"Taller buildings need more valuable land, but when the town is [b]short of space[/b] (more people want to come than its plots can take) developers settle for a little less."]],
 			["Pollution", [
 				"Comes from [b]industry, coal and gas power, landfill, the harbour, incinerators and chip factories[/b].",
 				"[b]Parks and woodland[/b] clean the air nearby (plant a belt of trees between works and homes).",
@@ -1682,9 +1813,12 @@ func _guide_pages() -> Array:
 		"short": "Paint districts with [b]Z[/b] to give parts of town their own rules. The Districts view shows them.",
 		"sections": [
 			["CBD", [
-				"High-density plots can rise two more stages, into [b]skyscrapers[/b].",
-				"Skyscrapers need %s people and a working station or bus depot within %d tiles." % [thousands(Settings.SKYSCRAPER_POP), Settings.SKYSCRAPER_TRANSIT],
+				"High-density plots can rise three more stages, into [b]skyscrapers[/b]. How tall grows with the town: about 25 storeys at %s people, 40 at %s, 60 and more at %s." % [thousands(Settings.HEIGHT_POP[7]), thousands(Settings.HEIGHT_POP[8]), thousands(Settings.HEIGHT_POP[9])],
+				"Skyscrapers need a working station or bus depot within %d tiles. In a town of %s, a few can rise on the best land outside a CBD too." % [Settings.SKYSCRAPER_TRANSIT, thousands(Settings.TALL_OUTSIDE_CBD_POP)],
 				"Land in a CBD is worth a little more."]],
+			["Merged towers", [
+				"In a town of %s, four neighbouring high-density plots of the same kind, all towers, may [b]join into one big building[/b]: a headquarters tower, a block of flats round a garden court, or a shopping centre with a hotel above. It holds %d%% more than the four did." % [thousands(Settings.MERGE_POP), roundi((Settings.MERGE_BONUS - 1.0) * 100.0)],
+				"It only happens when the town wants the space. Bulldozing any part takes down the whole building."]],
 			["Tech zone", [
 				"Its [b]offices and industry[/b] (any density) pay their own tax rate: set it in the City panel.",
 				"About %d points below the town's rate draws outside firms in. Start-ups want its empty office plots; big companies want its open land." % roundi(Settings.TECH_PULL_GAP * 100.0),
@@ -1727,6 +1861,10 @@ func _guide_pages() -> Array:
 			["Landmarks", [
 				"San Francisco's landmarks unlock as the town grows. You can build one of each.",
 				"Their [b]tourists[/b] want shops, and they make the town more appealing."]],
+			["Big buildings", [
+				"Each takes a square of plots: pick it and click where its middle goes. It needs a road beside it and power.",
+				"[b]Shopping mall[/b] (from %s people): 900 shop jobs under one roof. [b]Arena[/b] (from %s): a big lift to happiness. [b]Convention centre[/b] (from %s): visitors for the shops." % [unlock.call("shopping_mall"), unlock.call("arena"), unlock.call("convention_centre")],
+				"[b]Arcology[/b] (from %s): a city in one building, homes for 8,000 and 3,000 jobs. It fills as people want to move in." % unlock.call("arcology")]],
 			["Over the water", [
 				"[b]Golden Gate Bridge[/b] (from %s people): pick it, then click one of your bridges at least %d m long." % [unlock.call("golden_gate"), Settings.GOLDEN_GATE_MIN_TILES * 50],
 				"[b]Alcatraz[/b] (from %s): out on the water, at least %d m from any shore. It draws more visitors if you have the Ferry Building." % [unlock.call("alcatraz"), Settings.ALCATRAZ_OFFSHORE * 50]]]]},
@@ -1988,6 +2126,9 @@ func _build_letters() -> void:
 	_letter_note = _label("", 12, TEXT_DIM)
 	_letter_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_letter_note)
+	_letter_locals = _label("", 12, WARN)
+	_letter_locals.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_letter_locals)
 	_letter_options = _vbox(box, 6)
 	_letter_buttons = _hbox(box, 8)
 	_letter_buttons.alignment = BoxContainer.ALIGNMENT_END
@@ -2121,6 +2262,7 @@ func open_letter(id: int) -> void:
 	close_inbox()
 	var was_open := _card_open()
 	_hide_now(records_panel)
+	_reaction_card.visible = false
 	_letter_id = id
 	_letter_from.text = "From %s" % String(letter.get("from", ""))
 	_letter_subject.text = String(letter.get("subject", ""))
@@ -2134,6 +2276,9 @@ func open_letter(id: int) -> void:
 			roundi(Settings.STARTUP_GROW * 100.0), roundi(Settings.STARTUP_FOLD * 100.0),
 			roundi(Settings.STARTUP_ACQUIRED * 100.0), Settings.STARTUP_PAYOUT] + _letter_note.text
 	_letter_note.add_theme_color_override("font_color", TEXT_DIM)
+	var locals: String = _sim.local_view(letter)
+	_letter_locals.text = locals
+	_letter_locals.visible = locals != ""
 	for child: Node in _letter_buttons.get_children():
 		child.queue_free()
 	for child: Node in _letter_options.get_children():
@@ -2257,7 +2402,7 @@ func _build_records() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
 	var tabs := _hbox(head, 2)
-	for tab: Array in [["startups", "Start-ups"], ["letters", "Letters"]]:
+	for tab: Array in [["startups", "Start-ups"], ["letters", "Letters"], ["residents", "Residents"]]:
 		var id: String = tab[0]
 		var b := _button(tab[1], true)
 		b.theme_type_variation = "Segment"
@@ -2286,6 +2431,7 @@ func _build_records() -> void:
 
 func open_records(tab: String = "startups") -> void:
 	close_inbox()
+	_reaction_card.visible = false
 	var was_open := _card_open()
 	if letter_open():
 		_letter_id = -1
@@ -2320,6 +2466,8 @@ func _show_records_tab(tab: String) -> void:
 			child.queue_free()
 	if tab == "startups":
 		_fill_startups()
+	elif tab == "residents":
+		_fill_reactions()
 	else:
 		_fill_letter_log()
 	_records_filters.visible = _records_filters.get_child_count() > 0
@@ -2419,6 +2567,62 @@ func _startup_row(st: Dictionary) -> Control:
 		(c as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for l: Node in top.get_children():
 		(l as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return row
+
+
+func _fill_reactions() -> void:
+	# Everything residents have said lately, newest first, with what it still does to happiness.
+	var sim = _sim
+	if sim.reactions.is_empty():
+		var none := _label("Nobody has said anything yet. Residents speak up when you build something they mind (or like) near their homes, knock it down, or answer a company's letter.", 13, TEXT_DIM)
+		none.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_records_summary.add_child(none)
+		return
+	var mood: float = sim.decisions_feeling()
+	var pct := roundi(mood / 3.0 * 100.0)
+	_records_summary.add_child(_label("%d %s · your recent decisions are %s" % [sim.reactions.size(),
+		"reaction" if sim.reactions.size() == 1 else "reactions",
+		"not changing happiness now" if pct == 0 else "%s happiness by %d%%" % ["adding to" if pct > 0 else "taking", absi(pct)]],
+		13, TEXT))
+	var how := _label("What people say fades over %d months. Building something they like near their homes wins them back." % Settings.REACTION_MONTHS, 12, TEXT_FAINT)
+	how.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_records_summary.add_child(how)
+	for k: int in range(sim.reactions.size() - 1, -1, -1):
+		_records_box.add_child(_reaction_row(sim.reactions[k]))
+
+
+func _reaction_row(r: Dictionary) -> Control:
+	var sim = _sim
+	var row := _vbox(null, 2)
+	var top := _hbox(row, 8)
+	var title := _label(String(r["headline"]), 14, TEXT, true)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.custom_minimum_size.x = 380.0
+	top.add_child(title)
+	var now: float = sim.reaction_now(r)
+	var pct := roundi(now / 3.0 * 100.0)
+	var effect := _label("faded" if pct == 0 else "%s%d%% now" % ["+" if pct > 0 else "-", absi(pct)], 12,
+		reaction_colour(now) if pct != 0 else TEXT_FAINT, true)
+	effect.tooltip_text = "What it does to happiness now (it fades over %d months)" % Settings.REACTION_MONTHS
+	top.add_child(effect)
+	var tile: int = r["tile"]
+	if tile >= 0:
+		var look := _button("Show", false)
+		look.theme_type_variation = "Flat"
+		look.tooltip_text = "Show the place on the map"
+		look.pressed.connect(func():
+			close_records()
+			show_tile.emit(tile))
+		top.add_child(look)
+	var people: int = r.get("people", 0)
+	row.add_child(_label("%s · %s" % [sim.month_text(int(r["month"])),
+		"%s people nearby" % thousands(people) if tile >= 0 else "the whole town"], 12, TEXT_FAINT))
+	for q in r.get("quotes", []):
+		var line := _label(String(q), 12, TEXT_DIM)
+		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		line.custom_minimum_size.x = 540.0
+		row.add_child(line)
 	return row
 
 
@@ -2619,6 +2823,12 @@ func show_city(sim, money_str: String, net_text: String, income_text: String, up
 			lines.append("%s%s: %s" % [what.left(1).to_upper(), what.substr(1), fix])
 		happiness_label.text += "\nMain complaint%s:\n%s" % ["s" if lines.size() > 1 else "", "\n".join(lines)]
 	happiness_label.add_theme_color_override("font_color", BAD if happy < 0.5 else TEXT)
+	_reactions_button.visible = not sim.reactions.is_empty()
+	if _reactions_button.visible:
+		var mood: float = sim.decisions_feeling()
+		var pct := roundi(mood / 3.0 * 100.0)
+		_reactions_button.text = "What residents say (%s)" % ("no effect now" if pct == 0
+			else "happiness %s%d%% now" % ["+" if pct > 0 else "-", absi(pct)])
 	_happy_bar.queue_redraw()
 
 	var short: float = sim.housing_shortage()

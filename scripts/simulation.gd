@@ -16,7 +16,8 @@ enum Tile { EMPTY, ROAD, HOMES, SHOPS, INDUSTRY, POWER_PLANT, POWER_LINE, PARK,
 	INCINERATOR, DATA_CENTRE, GIGAFACTORY, TECH_CAMPUS, LAUNCH_SITE, AI_DATA_CENTRE,
 	COLLEGE, UNIVERSITY, RESEARCH_PARK,
 	PAINTED_LADIES, COIT_TOWER, FERRY_BUILDING, FINE_ARTS, TRANSAMERICA, SALESFORCE_TOWER,
-	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ }
+	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ,
+	CONVENTION_CENTRE, SHOPPING_MALL, ARENA, ARCOLOGY }
 # Which entry in Settings.BUILDINGS describes each of the other buildings.
 const BUILDING_KEYS := {
 	Tile.POWER_PLANT: "coal", Tile.GAS: "gas", Tile.NUCLEAR: "nuclear", Tile.WIND: "wind",
@@ -33,8 +34,10 @@ const BUILDING_KEYS := {
 	Tile.PAINTED_LADIES: "painted_ladies", Tile.COIT_TOWER: "coit_tower", Tile.FERRY_BUILDING: "ferry_building",
 	Tile.FINE_ARTS: "fine_arts", Tile.TRANSAMERICA: "transamerica", Tile.SALESFORCE_TOWER: "salesforce_tower",
 	Tile.CHIP_FACTORY: "chip_factory", Tile.GOLDEN_GATE: "golden_gate", Tile.ALCATRAZ: "alcatraz",
+	Tile.CONVENTION_CENTRE: "convention_centre", Tile.SHOPPING_MALL: "shopping_mall", Tile.ARENA: "arena",
+	Tile.ARCOLOGY: "arcology",
 }
-const LAST_TILE := Tile.ALCATRAZ   # (new tiles go on the end, so saved tile numbers never change)
+const LAST_TILE := Tile.ARCOLOGY   # (new tiles go on the end, so saved tile numbers never change)
 # Company projects (Settings.PROJECTS): the tile each kind is built as.
 const PROJECT_TILES := {"data_centre": Tile.DATA_CENTRE, "gigafactory": Tile.GIGAFACTORY, "campus": Tile.TECH_CAMPUS,
 	"launch_site": Tile.LAUNCH_SITE, "ai_data_centre": Tile.AI_DATA_CENTRE,
@@ -53,6 +56,7 @@ const COMPLAINTS := {
 	"bills": ["electricity bills up: big tech is straining the grid", "build more power, or turn down the next power-hungry project"],
 	"cost": ["homes priced out of reach: big tech salaries push prices up", "zone more homes (denser) near the campus, or turn down the next big employer"],
 	"fairness": ["firms in the Tech zone pay less tax than everyone else", "raise the Tech zone's tax in the City panel, or keep the zone small"],
+	"decisions": ["upset by your recent decisions", "it fades within a year; parks, schools and services near homes win people back"],
 }
 # The parts businesses weigh too. The rest (jobs, housing, power and water at
 # home) only residents feel, so they don't put shops and industry off.
@@ -108,6 +112,11 @@ var happiness := 2.0 / 3.0
 # What happiness is made of, in appeal points: part name -> amount (below 0 = a
 # complaint). Names: taxes, services, leisure, rubbish, jobs, housing, power, water, pollution, fairness.
 var happiness_parts := {}
+# What residents said about the mayor's decisions (see Residents' reactions):
+# {id, key, month, tile, effect, headline, about, quotes, people}, oldest first.
+var reactions: Array[Dictionary] = []
+var reaction_count := 0
+var new_reactions: Array[int] = []    # made since the game last showed one
 var power_used := 0                   # zone levels currently built
 # How many more residents / shop jobs / industry jobs the town wants.
 # Negative means too many already.
@@ -160,10 +169,15 @@ var news: Array[String] = []          # what happened to the town's companies la
 var burned := PackedInt32Array()      # plots that burned down last month
 var service_score := 0.0              # 0-1: how well services cover the town's homes, on average
 var _coverage_dirty := true
-# Airports: what each airport tile is (AirportRole, +8 if the runway runs north-south,
-# +16 at a runway's two ends and on the taxiway beside the stands), which airport it belongs to, and each airport's
+# Airports: what each airport tile is (AirportRole, + AIRPORT_NS if the runway runs north-south,
+# + AIRPORT_END at a runway's two ends and on the taxiway beside the stands), which airport it belongs to, and each airport's
 # problem ("" = open). Worked out in recount() by _update_airports().
-enum AirportRole { NONE, RUNWAY, TAXIWAY, APRON, GRASS, TERMINAL, TOWER, HANGAR }
+# (GATE: a stand by the terminal; APRON: open apron; CAR_PARK: surface parking;
+# GARAGE: a multi-storey car park; CARGO: a cargo shed; FUEL: the fuel depot's tanks.)
+enum AirportRole { NONE, RUNWAY, TAXIWAY, APRON, GRASS, TERMINAL, TOWER, HANGAR, GATE, CAR_PARK, GARAGE, CARGO, FUEL }
+const AIRPORT_ROLE_MASK := 15
+const AIRPORT_NS := 16
+const AIRPORT_END := 32
 var airport_role := PackedByteArray()
 var _airport_group := PackedInt32Array()
 var _airport_problems: Array[String] = []
@@ -179,6 +193,12 @@ var _net_spare: Array[int] = []       # spare power on each network
 var _power_dirty := true
 var watered := PackedByteArray()      # 1 = this tile has water
 var reclaimed := PackedByteArray()    # 1 = water filled in by the player (saved as a list of tiles)
+# Blocks: one building on a square of tiles. A merged block of four zone plots (2 x 2)
+# or a big building (Settings "footprint"). Each tile holds its block's top-left tile
+# (the anchor), or -1. Saved as a list of anchors.
+var blocks := PackedInt32Array()
+var arcology_fill := 0.0              # share of an arcology's homes and jobs taken up (saved)
+var merged_now: Array[int] = []       # anchors of blocks that merged last month
 var _map_water := PackedByteArray()   # the map's own water, before any reclaiming
 var land_version := 0                 # goes up whenever the coast changes (game3d redraws the ground)
 var _sea_dirty := false               # _measure_sea() at the next recount
@@ -210,6 +230,8 @@ func setup(width: int, height: int, water_map: PackedByteArray) -> void:
 	water = water_map                    # (shared with game3d and world3d: change it in place)
 	_map_water = water_map.duplicate()
 	reclaimed.resize(w * h)
+	blocks.resize(w * h)
+	blocks.fill(-1)
 	tiles.resize(w * h)
 	levels.resize(w * h)
 	density.resize(w * h)
@@ -232,6 +254,9 @@ func setup(width: int, height: int, water_map: PackedByteArray) -> void:
 
 func reset(level: int = Settings.DEFAULT_DIFFICULTY) -> void:
 	# A blank map at this difficulty (see Settings.DIFFICULTIES).
+	_height_tier_seen = -1
+	blocks.fill(-1)
+	arcology_fill = 0.0
 	_restore_coast([])
 	tiles.fill(Tile.EMPTY)
 	levels.fill(0)
@@ -252,6 +277,9 @@ func reset(level: int = Settings.DEFAULT_DIFFICULTY) -> void:
 	letters.clear()
 	startups.clear()
 	letter_log.clear()
+	reactions.clear()
+	reaction_count = 0
+	new_reactions.clear()
 	empty_sites.clear()
 	golden_gate.clear()
 	deals.clear()
@@ -294,6 +322,8 @@ func set_tile(i: int, t: int, new_density: int = 1) -> void:
 			_coverage_dirty = true
 			_traffic_dirty = true
 		return
+	if blocks[i] >= 0:
+		_break_block(blocks[i], i)
 	tiles[i] = t
 	road_kind[i] = 0                  # (set_road gives a new road its kind)
 	levels[i] = 0                     # a new zone starts as an empty plot
@@ -421,8 +451,13 @@ func set_road(i: int, kind: int) -> void:
 
 func tile_state(i: int) -> PackedByteArray:
 	# Everything about one tile, so undo can put it back (see restore_tile).
+	var bx := 0
+	var by := 0
+	if blocks[i] >= 0:
+		bx = i % w - blocks[i] % w + 1
+		by = i / w - blocks[i] / w + 1
 	return PackedByteArray([tiles[i], levels[i], density[i], district[i], road_kind[i], decline[i], abandoned[i],
-		water[i], reclaimed[i]])
+		water[i], reclaimed[i], bx, by])
 
 
 func restore_tile(i: int, state: PackedByteArray) -> void:
@@ -434,6 +469,9 @@ func restore_tile(i: int, state: PackedByteArray) -> void:
 	road_kind[i] = state[4]
 	decline[i] = state[5]
 	abandoned[i] = state[6]
+	blocks[i] = -1
+	if state.size() > 10 and state[9] > 0:
+		blocks[i] = (i / w - (state[10] - 1)) * w + (i % w - (state[9] - 1))   # (recount checks the block is whole)
 	if state.size() > 8 and (water[i] != state[7] or reclaimed[i] != state[8]):
 		water[i] = state[7]              # (reclaimed land going back under the water)
 		reclaimed[i] = state[8]
@@ -686,6 +724,12 @@ func _zone_check(i: int) -> Array:
 			return [Growth.FULL, "fully built for %s density (zone it higher to let it grow more)" % density_name(i)]
 		return [Growth.FULL, "fully built up"]
 	var next_stage: int = stage_at(i, lv + 1)
+	if population < height_pop(i, next_stage):
+		if district[i] != 2:
+			return [Growth.FULL, "fully built up (skyscrapers need a CBD, or a town of %s people)"
+				% _thousands(Settings.TALL_OUTSIDE_CBD_POP)]
+		return [Growth.FULL, "fully built for a town this size (%s comes at %s people)"
+			% [SKYSCRAPER_WORDS[next_stage - 7], _thousands(height_pop(i, next_stage))]]
 	if demand_for(t) < step_size(i) * 0.5:
 		# Too unhappy (or, for businesses, too put off) to come: say what's wrong.
 		var homes: bool = t == Tile.HOMES
@@ -715,9 +759,10 @@ func _zone_check(i: int) -> Array:
 		return [Growth.WAITING, "waiting for a school nearby (families won't move into bigger homes without one)"]
 	if next_stage > Settings.FREE_STAGE:
 		_update_land_value()
-		var needed: float = Settings.TALL_VALUE_NEEDED[next_stage]
+		var needed: float = tall_value_needed(i, next_stage)
 		if land_value[i] < needed:
-			return [Growth.WAITING, "land value too low to build taller (the sea, parks and shops nearby raise it; industry and pollution lower it)"]
+			return [Growth.WAITING, "land value too low to build taller: needs %d%%, has %d%% (the sea, parks and shops nearby raise it; industry and pollution lower it; a town short of space needs less)"
+				% [roundi(needed * 100.0), roundi(land_value[i] * 100.0)]]
 		if density[i] < 2 and shortage_for(t) <= 0.0:
 			return [Growth.WAITING, "will build taller when the town runs short of space"]
 	var missing := _missing_services(i)
@@ -759,6 +804,8 @@ func max_level(i: int) -> int:
 	var start: int = Settings.DENSITY_START[density[i]]
 	if district[i] == 2 and density[i] == 2:
 		m += Settings.CBD_EXTRA_LEVELS
+	elif density[i] == 2 and district[i] != 1 and tiles[i] != Tile.INDUSTRY:
+		m += 1                    # a skyscraper outside a CBD, once the town is big (height_pop)
 	elif district[i] == 1:
 		m = mini(m, Settings.CONSERVATION_MAX_STAGE - start)
 	return maxi(m, 1)
@@ -797,6 +844,8 @@ func units(i: int) -> int:
 	# (An abandoned building houses nobody and has no jobs.)
 	if abandoned[i] == 1:
 		return 0
+	if blocks[i] >= 0:
+		return roundi(units_at_stage(tiles[i], stage(i)) * Settings.MERGE_BONUS)
 	return units_at_stage(tiles[i], stage(i))
 
 
@@ -824,8 +873,10 @@ func tick() -> void:
 	recount()
 	_update_land_value()
 	_grow()
+	_merge_blocks()
+	_fill_arcology()
 	_fires()
-	if not grew.is_empty() or not shrank.is_empty():
+	if not grew.is_empty() or not shrank.is_empty() or not merged_now.is_empty():
 		# Power is shared out again, which can switch services on or off, and
 		# taller shops and industry change the land around them.
 		_power_dirty = true
@@ -835,6 +886,22 @@ func tick() -> void:
 	_collect_taxes()
 	_update_tech()
 	_update_letters()
+	_note_height_milestone()
+
+
+var _height_tier_seen := -1         # (not saved: a loaded town says nothing until it passes the next one)
+
+
+func _note_height_milestone() -> void:
+	# Once the town passes a height milestone, say so (game3d shows news).
+	var tier := height_tier()
+	if _height_tier_seen >= 0 and tier > _height_tier_seen:
+		var words: Array[String] = [
+			"The town has %s people: skyscrapers can now rise in a CBD (high density, valuable land, a station or bus depot nearby)." % _thousands(Settings.HEIGHT_POP[7]),
+			"The town has %s people: CBD towers can now rise to 40 storeys, and a few skyscrapers can go up on the best land outside a CBD." % _thousands(Settings.HEIGHT_POP[8]),
+			"The town has %s people: supertall towers of 60 storeys and more can now rise in a CBD." % _thousands(Settings.HEIGHT_POP[9])]
+		news.push_front(words[mini(tier, words.size()) - 1])
+	_height_tier_seen = tier
 
 
 func _grow() -> void:
@@ -907,11 +974,13 @@ func _grow() -> void:
 		var want: float = wanted[t]
 		var short: float = shortage[t]
 		var spare: int = _net_spare[_net_id[i]] if _net_id[i] >= 0 else 0
-		var needed: float = Settings.TALL_VALUE_NEEDED[stage_at(i, lv + 1)]
 		var next: int = stage_at(i, lv + 1)
+		var needed: float = tall_value_needed(i, next)
 		var allowed: bool = (density[i] == 2 or short > 0.0) and not _needs_school(i, next) \
 			and not _needs_water(i, next) and (next < 7 or _skyscraper_problem(i) == "")
 		var boost: float = Settings.CBD_TALL_BOOST if district[i] == 2 else 1.0
+		if next >= 9:
+			boost *= Settings.SUPERTALL_CHANCE
 		if allowed and spare > 0 and want >= step * 0.5 and land_value[i] >= needed \
 				and _rng.randf() < Settings.TALL_GROWTH_CHANCE * (0.5 + short) * _service_factor(i) * boost:
 			levels[i] = lv + 1
@@ -1152,8 +1221,10 @@ func _update_letters() -> void:
 			_log_answer(int(letter.get("id", -1)), "lapsed")
 			if String(letter.get("kind", "")) == "more_power":
 				news.append(_refuse_more_power(int(letter.get("deal", -1))))
+				_react_to_answer(letter, false)
 			elif String(letter.get("kind", "")) == "musk_threat":
 				news.append(_musk_kept_tax())
+				_react_to_answer(letter, false)
 			else:
 				news.append(Companies.expired_news(letter))
 			_change_appetite(-Settings.APPETITE_NO)
@@ -1358,6 +1429,7 @@ func answer_letter(id: int, yes: bool, choice: int = 0) -> Dictionary:
 		letters.erase(letter)
 		_log_answer(id, "no")
 		_change_appetite(-Settings.APPETITE_NO)
+		_react_to_answer(letter, false)
 		if String(letter.get("kind", "")) == "more_power":
 			return {"ok": true, "text": _refuse_more_power(int(letter.get("deal", -1)))}
 		if String(letter.get("kind", "")) == "musk_threat":
@@ -1391,6 +1463,7 @@ func answer_letter(id: int, yes: bool, choice: int = 0) -> Dictionary:
 		var rate: float = letter.get("rate", tech_tax_rate)
 		tech_tax_rate = minf(tech_tax_rate, rate)
 		_log_answer(id, "yes", "Put the Tech zone tax back to %d%%" % roundi(rate * 100.0))
+		_react_to_answer(letter, true)
 		_change_appetite(Settings.APPETITE_YES)
 		_update_demand()
 		return {"ok": true, "text": "The Tech zone tax is back to %d%%. Elon posts a thumbs-up emoji." % roundi(tech_tax_rate * 100.0)}
@@ -1418,12 +1491,16 @@ func answer_letter(id: int, yes: bool, choice: int = 0) -> Dictionary:
 		_value_dirty = true
 		layout_version += 1
 		recount()
+		var hall_tiles: Array[int] = []
+		hall_tiles.assign(spots)
+		_react_near("takeover", float(Settings.REACTIONS["takeover"]), hall_tiles, "data centre", company)
 		return {"ok": true, "text": "%s is moving into the empty halls: a %s data centre, open as soon as it has power." % [
 			company, String(scale["name"]).to_lower()]}
 	if kind == "more_power":
 		var dk := deal_by_id(int(letter.get("deal", -1)))
 		letters.erase(letter)
 		_log_answer(id, "yes", "Gave it more power")
+		_react_to_answer(letter, true)
 		if dk < 0:
 			return {"ok": true, "text": "OpenAI has gone already."}
 		var deal: Dictionary = deals[dk]
@@ -2057,6 +2134,20 @@ func _load_letters(data: Dictionary) -> void:
 					"founded": int(s.get("founded", 0)), "status": String(s.get("status", "going")),
 					"ended": int(s.get("ended", -1)), "tax": float(s.get("tax", 0.0)),
 					"payout": int(s.get("payout", 0)), "best": int(s.get("best", 1))})
+	# (Older saves: nobody has said anything yet.)
+	reactions.clear()
+	new_reactions.clear()
+	for item in data.get("reactions", []):
+		if typeof(item) == TYPE_DICTIONARY:
+			var r: Dictionary = item
+			var said: Array[String] = []
+			for q in r.get("quotes", []):
+				said.append(String(q))
+			reactions.append({"id": int(r.get("id", 0)), "key": String(r.get("key", "")),
+				"month": int(r.get("month", 0)), "tile": int(r.get("tile", -1)),
+				"effect": float(r.get("effect", 0.0)), "headline": String(r.get("headline", "")),
+				"about": String(r.get("about", "")), "quotes": said, "people": int(r.get("people", 0))})
+	reaction_count = int(data.get("reaction_count", reactions.size()))
 	# (Older saves: no log; the letters still waiting start it.)
 	letter_log.clear()
 	for item in data.get("letter_log", []):
@@ -2244,6 +2335,7 @@ func recount() -> void:
 		_measure_sea()
 	_index_deals()
 	_update_area_groups()
+	_check_blocks()
 	population = 0
 	shop_jobs = 0
 	industry_jobs = 0
@@ -2270,7 +2362,8 @@ func recount() -> void:
 	run_down_count = 0
 	for i in w * h:
 		var t: int = tiles[i]
-		counts[t] = int(counts.get(t, 0)) + 1
+		if not is_block_part(i) or not is_big(t):     # (a big building counts once)
+			counts[t] = int(counts.get(t, 0)) + 1
 		if abandoned[i] == 1:
 			abandoned_count += 1
 		elif decline[i] >= Settings.ABANDON_WARN_MONTHS:
@@ -2303,6 +2396,7 @@ func recount() -> void:
 				office_jobs += units(i)
 	_update_power()
 	_update_water()
+	_count_big_buildings()
 	company_jobs = 0
 	for k: int in deals.size():
 		if deal_working(k):
@@ -2477,6 +2571,8 @@ func building_working(i: int) -> bool:
 		return _group_ok.size() == w * h and _group_ok[i] == 1 and powered[i] == 1
 	if is_project_tile(t):
 		return _deal_at.has(i) and deal_working(int(_deal_at[i]))
+	if is_big(t):
+		return _block_working(i)
 	if not near_road(i):
 		return false
 	if int(info(t).get("uses_power", 0)) > 0:
@@ -2522,6 +2618,10 @@ func building_status(i: int) -> String:
 		var busy := "running, servers humming" if t == Tile.DATA_CENTRE else (
 			"open, busy with well-paid staff" if t == Tile.TECH_CAMPUS else "running day and night")
 		return busy if problem == "" else "not running, " + problem
+	if is_big(t):
+		if _block_working(i):
+			return "open, busy" if t != Tile.ARCOLOGY else "open, %d%% full" % roundi(arcology_fill * 100.0)
+		return "not working, needs a road beside it and power"
 	if not near_road(i):
 		return "not working, " + _no_road_text(i)
 	if int(info(t).get("uses_power", 0)) > 0:
@@ -2594,10 +2694,12 @@ func _measure_leisure() -> void:
 	var tourists := 0.0
 	for i in w * h:
 		var t: int = tiles[i]
-		if is_building(t):
+		if is_building(t) and not is_block_part(i):
 			var a: float = info(t).get("appeal", 0.0)
 			if a > 0.0 and building_working(i):
 				total += a
+				if is_big(t):
+					tourists += float(info(t).get("visitors", 0.0))
 				if is_landmark(t):
 					var v: float = info(t).get("visitors", 0.0)
 					if t == Tile.ALCATRAZ and count_of(Tile.FERRY_BUILDING) > 0:
@@ -2626,7 +2728,7 @@ func airport_problem(i: int) -> String:
 
 func airport_role_at(i: int) -> int:
 	# AirportRole of a tile (0 for anything that isn't airport), without the direction bits.
-	return airport_role[i] & 7 if i < airport_role.size() else 0
+	return airport_role[i] & AIRPORT_ROLE_MASK if i < airport_role.size() else 0
 
 
 func _update_airports() -> void:
@@ -2700,18 +2802,18 @@ func _lay_out_airport(g: int, members: Array[int]) -> String:
 				vertical = true
 	var step := w if vertical else 1
 	var side := 1 if vertical else w          # one tile across the runway
-	var turn := 8 if vertical else 0
+	var turn := AIRPORT_NS if vertical else 0
 	for i in members:
 		airport_role[i] = AirportRole.GRASS + turn
 	for k in best_len:
-		var end := 16 if (k == 0 or k == best_len - 1) else 0
+		var end := AIRPORT_END if (k == 0 or k == best_len - 1) else 0
 		airport_role[best_start + k * step] = AirportRole.RUNWAY + turn + end
 	# The terminal: the tile off the runway nearest a road (then nearest the middle of the runway).
 	var mid := Vector2((best_start % w), (best_start / w)) + Vector2(step % w, step / w) * (best_len - 1) * 0.5
 	var terminal := -1
 	var terminal_score := INF
 	for i in members:
-		if airport_role[i] & 7 == AirportRole.RUNWAY:
+		if airport_role[i] & AIRPORT_ROLE_MASK == AirportRole.RUNWAY:
 			continue
 		var score: float = _road_dist[i] * 1000.0 + Vector2(i % w, i / w).distance_to(mid)
 		if score < terminal_score:
@@ -2722,27 +2824,14 @@ func _lay_out_airport(g: int, members: Array[int]) -> String:
 		var tu: int = (terminal / w - best_start / w) if vertical else (terminal % w - best_start % w)
 		var tv: int = (terminal % w - best_start % w) if vertical else (terminal / w - best_start / w)
 		var toward := 1 if tv > 0 else -1
-		# A taxiway along the runway on the terminal's side.
-		for k in best_len:
-			var n: int = best_start + k * step + toward * side
-			if _airport_inside(n, g, best_start + k * step, vertical):
-				airport_role[n] = AirportRole.TAXIWAY + turn
-		# The terminal's row: tower, terminal (two tiles), hangars; apron from there to the taxiway.
-		var row_roles: Array[int] = [AirportRole.TOWER, AirportRole.TERMINAL, AirportRole.TERMINAL, AirportRole.HANGAR, AirportRole.HANGAR]
-		for d in range(-1, 4):
-			var u := tu + d
-			if u < 0 or u >= best_len:
-				continue
-			# (The taxiway beside the stands is concrete too: +16.)
-			var link: int = best_start + u * step + toward * side
-			if airport_role[link] & 7 == AirportRole.TAXIWAY:
-				airport_role[link] = AirportRole.TAXIWAY + turn + 16
-			for across in range(2, absi(tv) + 1):
-				var n: int = best_start + u * step + toward * across * side
-				if not _airport_inside(n, g, best_start + u * step, vertical):
-					continue
-				airport_role[n] = (row_roles[d + 1] if across == absi(tv) else AirportRole.APRON) + turn
-		airport_role[terminal] = AirportRole.TERMINAL + turn
+		_lay_out_terminal_side(g, best_start, best_len, step, toward * side, tu, turn, vertical)
+		var has_terminal := false
+		for i in members:
+			if airport_role[i] & AIRPORT_ROLE_MASK == AirportRole.TERMINAL:
+				has_terminal = true
+				break
+		if not has_terminal:
+			airport_role[terminal] = AirportRole.TERMINAL + turn     # (no room for the full layout)
 	# Can it open?
 	if best_len < Settings.AIRPORT_MIN_RUNWAY:
 		return "the runway needs a straight run of %d m (the longest here is %d m)" % [
@@ -2757,10 +2846,307 @@ func _lay_out_airport(g: int, members: Array[int]) -> String:
 	return ""
 
 
+func _lay_out_terminal_side(g: int, start: int, length: int, step: int, out: int, centre_u: int,
+		turn: int, vertical: bool) -> void:
+	# Everything on the terminal's side of the runway, column by column along it (u)
+	# and row by row away from it (v: 1 is the taxiway). In the middle, a long
+	# terminal with its gates in front and the car parks behind (multi-storey
+	# first); the tower, hangars and cargo sheds out to the runway's ends
+	# (_airport_end_kind). Looks only: nothing else reads these.
+	var depth: Array[int] = []        # airport tiles in a line out from each runway tile
+	for u in length:
+		var r := start + u * step
+		var n := 0
+		while _airport_inside(r + (n + 1) * out, g, r, vertical):
+			n += 1
+		depth.append(n)
+	var span: int = clampi(length / 2, mini(Settings.AIRPORT_TERMINAL_MIN, length), Settings.AIRPORT_TERMINAL_MAX)
+	var lo: int = mini(3, length - span)                 # room for hangars at the low end
+	var hi: int = maxi(lo, length - span - 1)            # and the tower at the high end
+	var s0: int = clampi(centre_u - span / 2, lo, hi)
+	var s1: int = s0 + span - 1
+	var rows := 99
+	for u in range(s0, s1 + 1):
+		rows = mini(rows, depth[u])
+	# Rows: 1 taxiway; then stands (two rows where there's room: an apron lane and the
+	# gates); the terminal; a multi-storey car park; surface car parks.
+	var aprons: int = 2 if rows >= 5 else (1 if rows >= 3 else 0)
+	var term_row: int = 2 + aprons if rows >= 2 else 99
+	for u in length:
+		var r := start + u * step
+		var at_end: bool = u < s0 or u > s1
+		var stands := false
+		for v in range(1, depth[u] + 1):
+			var role: int = AirportRole.GRASS
+			if v == 1:
+				role = AirportRole.TAXIWAY
+			elif not at_end:
+				if v < term_row - 1:
+					role = AirportRole.APRON
+				elif v == term_row - 1:
+					role = AirportRole.GATE
+				elif v == term_row:
+					role = AirportRole.TERMINAL
+				elif v == term_row + 1:
+					# Multi-storey car parks in pairs, a surface car park between.
+					role = AirportRole.CAR_PARK if (u - s0) % 3 == 2 else AirportRole.GARAGE
+				elif v <= term_row + Settings.AIRPORT_CAR_PARK_ROWS:
+					role = AirportRole.CAR_PARK
+			else:
+				var kind := _airport_end_kind(u, s0, s1, length)
+				if kind != AirportRole.GRASS and depth[u] >= 3:
+					if v == 2:
+						role = AirportRole.APRON
+					elif v == 3:
+						role = kind
+					elif v == 4:
+						role = AirportRole.CAR_PARK       # staff parking and the lorries' yards
+					elif v <= term_row + Settings.AIRPORT_CAR_PARK_ROWS:
+						# Further back, more sheds; the fuel depot by the runway's ends.
+						var far_end: bool = u == 1 or u == length - 2
+						role = AirportRole.FUEL if far_end and v == 5 else (AirportRole.CARGO if v % 2 == 1 else AirportRole.CAR_PARK)
+			if v == 2 and role != AirportRole.GRASS:
+				stands = true
+			airport_role[r + v * out] = role + turn
+		if stands and depth[u] >= 1:
+			airport_role[r + out] = AirportRole.TAXIWAY + turn + AIRPORT_END    # concrete beside the stands
+
+
+func _airport_end_kind(u: int, s0: int, s1: int, length: int) -> int:
+	# What stands beside the runway away from the terminal (columns s0..s1): the
+	# tower next to it at the high end, then hangars and cargo sheds in turn
+	# (two hangars, three sheds) to the runway's ends, which are left as grass.
+	if u == s1 + 1:
+		return AirportRole.TOWER
+	if u == 0 or u == length - 1:
+		return AirportRole.GRASS
+	var k: int = (s0 - 1 - u) if u < s0 else (u - s1 - 2)
+	return [AirportRole.HANGAR, AirportRole.HANGAR, AirportRole.CARGO, AirportRole.CARGO, AirportRole.CARGO][k % 5]
+
+
+# ------------------------------------------------------------- blocks
+# One building on a square of tiles: four zone plots merged (2 x 2), or a big
+# building (convention centre, mall, arena, arcology) placed on its footprint.
+
+var _pending_blocks: Array = []
+
+
+func is_big(t: int) -> bool:
+	# A building that takes a square of tiles (Settings "footprint").
+	return is_building(t) and int(info(t).get("footprint", 1)) > 1
+
+
+func footprint(t: int) -> int:
+	if is_zone(t):
+		return 2
+	return int(info(t).get("footprint", 1)) if is_building(t) else 1
+
+
+func is_block_part(i: int) -> bool:
+	# Part of a block but not its anchor (effects count once, at the anchor).
+	return blocks[i] >= 0 and blocks[i] != i
+
+
+func block_tiles(a: int) -> Array[int]:
+	# The tiles of the block whose top-left tile is a.
+	var out: Array[int] = []
+	var n := footprint(tiles[a])
+	for dy in n:
+		for dx in n:
+			if a % w + dx < w and a / w + dy < h:
+				out.append(a + dy * w + dx)
+	return out
+
+
+func is_merged(i: int) -> bool:
+	return blocks[i] >= 0 and is_zone(tiles[i])
+
+
+func block_stage(a: int) -> int:
+	# A merged block is drawn as tall as its tallest plot.
+	var s := 0
+	for k: int in block_tiles(a):
+		s = maxi(s, stage(k))
+	return s
+
+
+func place_big(a: int, t: int) -> void:
+	# Put a big building down with its top-left on tile a (game3d has checked the tiles).
+	var n := footprint(t)
+	for dy in n:
+		for dx in n:
+			set_tile(a + dy * w + dx, t)
+	for dy in n:
+		for dx in n:
+			blocks[a + dy * w + dx] = a
+
+
+func _break_block(a: int, keep: int) -> void:
+	# A block's tiles go back to being separate. A big building can't stand in part:
+	# the rest of it is cleared too (keep: the tile being changed, left to the caller).
+	var parts: Array[int] = []
+	for k in w * h:
+		if blocks[k] == a:
+			parts.append(k)
+	for k: int in parts:
+		blocks[k] = -1
+	if is_big(tiles[a]) or (keep != a and is_big(tiles[keep])):
+		var t: int = tiles[keep]
+		for k: int in parts:
+			if k != keep and tiles[k] == t:
+				set_tile(k, Tile.EMPTY)
+	layout_version += 1
+
+
+func block_has_road(i: int) -> bool:
+	# Part of a block that a road reaches somewhere (a block is one building).
+	if blocks[i] < 0:
+		return false
+	for k: int in block_tiles(blocks[i]):
+		if has_road_access(k):
+			return true
+	return false
+
+
+func _check_blocks() -> void:
+	# Every block whole and still allowed (after an undo, a load, a re-zone or a
+	# building abandoned); otherwise it comes apart (see _break_block).
+	var anchors := {}
+	for k in w * h:
+		if blocks[k] >= 0:
+			anchors[blocks[k]] = true
+	for a: int in anchors:
+		var ok := blocks[a] == a
+		var t: int = tiles[a]
+		if ok:
+			var parts := block_tiles(a)
+			ok = parts.size() == footprint(t) * footprint(t) and (is_zone(t) or is_big(t))
+			for k: int in parts:
+				if blocks[k] != a or tiles[k] != t:
+					ok = false
+				elif is_zone(t) and (density[k] != 2 or abandoned[k] == 1 or levels[k] == 0):
+					ok = false
+		if not ok:
+			_break_block(a, a)
+	# A big building's tile on its own (its block came apart): cleared.
+	for k in w * h:
+		if blocks[k] < 0 and is_big(tiles[k]):
+			set_tile(k, Tile.EMPTY)
+
+
+func _block_list() -> Array:
+	var out: Array = []
+	for k in w * h:
+		if blocks[k] == k:
+			out.append(k)
+	return out
+
+
+func _restore_blocks() -> void:
+	blocks.fill(-1)
+	for v in _pending_blocks:
+		var a := int(v)
+		if a < 0 or a >= w * h:
+			continue
+		var n := footprint(tiles[a])
+		if n < 2 or a % w + n > w or a / w + n > h:
+			continue
+		for dy in n:
+			for dx in n:
+				blocks[a + dy * w + dx] = a
+	_pending_blocks = []
+
+
+func _block_working(i: int) -> bool:
+	# A big building works if a road reaches any of it and (if it uses power) it's powered.
+	var a: int = blocks[i] if blocks[i] >= 0 else i
+	var road := false
+	var power := int(info(tiles[a]).get("uses_power", 0)) == 0
+	_update_power()
+	for k: int in block_tiles(a):
+		if near_road(k):
+			road = true
+		if powered[k] == 1:
+			power = true
+	return road and power
+
+
+func _count_big_buildings() -> void:
+	# Shop jobs in a mall; homes and jobs in an arcology (as far as it has filled).
+	for a in w * h:
+		if blocks[a] != a or not is_big(tiles[a]) or not building_working(a):
+			continue
+		var d := info(tiles[a])
+		shop_jobs += int(d.get("shop_jobs", 0))
+		if d.has("residents"):
+			population += roundi(float(d["residents"]) * arcology_fill)
+			var jobs_here := float(d.get("arcology_jobs", 0)) * arcology_fill
+			shop_jobs += roundi(jobs_here * 0.4)
+			office_jobs += roundi(jobs_here * 0.6)
+
+
+func arcology_people() -> int:
+	return roundi(float(info(Tile.ARCOLOGY).get("residents", 0)) * arcology_fill)
+
+
+func _fill_arcology() -> void:
+	# An arcology fills as people want to move to town (a share of the home demand).
+	if not tiles.has(Tile.ARCOLOGY):
+		arcology_fill = 0.0
+		return
+	var a := tiles.find(Tile.ARCOLOGY)
+	if a < 0 or not building_working(blocks[a] if blocks[a] >= 0 else a):
+		return
+	var room := float(info(Tile.ARCOLOGY).get("residents", 1))
+	var want := maxf(demand_for(Tile.HOMES), 0.0)
+	arcology_fill = minf(arcology_fill + minf(Settings.ARCOLOGY_FILL, want / room), 1.0)
+
+
+func _merge_blocks() -> void:
+	# Four neighbouring towers of the same zone may join into one big building
+	# (Settings.MERGE_*), if the town wants what the merged block adds.
+	merged_now.clear()
+	if population < Settings.MERGE_POP:
+		return
+	var startup_plots := _startup_tiles()
+	var spots: Array[int] = []
+	for a in w * h:
+		if _can_merge(a, startup_plots):
+			spots.append(a)
+	spots.shuffle()
+	for a: int in spots:
+		if not _can_merge(a, startup_plots):      # (a neighbour merged first)
+			continue
+		var t: int = tiles[a]
+		var extra := 0.0
+		for k: int in [a, a + 1, a + w, a + w + 1]:
+			extra += units_at_stage(t, stage(k)) * (Settings.MERGE_BONUS - 1.0)
+		if demand_for(t) < extra * 0.5 or _rng.randf() >= Settings.MERGE_CHANCE:
+			continue
+		for k: int in [a, a + 1, a + w, a + w + 1]:
+			blocks[k] = a
+		demand[t] = demand_for(t) - extra
+		merged_now.append(a)
+		layout_version += 1
+
+
+func _can_merge(a: int, startup_plots: Dictionary) -> bool:
+	var t: int = tiles[a]
+	if t != Tile.HOMES and t != Tile.SHOPS and t != Tile.OFFICES:
+		return false
+	if a % w >= w - 1 or a / w >= h - 1:
+		return false
+	for k: int in [a, a + 1, a + w, a + w + 1]:
+		if tiles[k] != t or blocks[k] >= 0 or density[k] != 2 or abandoned[k] == 1 \
+				or stage(k) < Settings.MERGE_STAGE or district[k] != district[a] or startup_plots.has(k):
+			return false
+	return true
+
+
 func _airport_inside(n: int, g: int, beside: int, vertical: bool) -> bool:
 	# Is tile n on the map, in airport g, and in line with runway tile `beside`
 	# (same row or column, so a step across never wraps round the map's edge)?
-	if n < 0 or n >= w * h or _airport_group[n] != g or airport_role[n] & 7 == AirportRole.RUNWAY:
+	if n < 0 or n >= w * h or _airport_group[n] != g or airport_role[n] & AIRPORT_ROLE_MASK == AirportRole.RUNWAY:
 		return false
 	return n / w == beside / w if vertical else n % w == beside % w
 
@@ -3009,10 +3395,59 @@ func _missing_services(i: int) -> String:
 	return " or ".join(words)
 
 
+const SKYSCRAPER_WORDS := ["a skyscraper", "a landmark tower", "a supertall tower"]
+
+
+func height_pop(i: int, s: int) -> int:
+	# How big the town must be before plot i can build to stage s (0 below the skyscrapers).
+	if s < 7:
+		return 0
+	var p: int = Settings.HEIGHT_POP[mini(s, Settings.HEIGHT_POP.size() - 1)]
+	if district[i] != 2:
+		p = maxi(p, Settings.TALL_OUTSIDE_CBD_POP)
+	return p
+
+
+func level_cap(i: int) -> int:
+	# The highest level plot i can reach in a town this size (max_level less any
+	# skyscraper stages the town isn't big enough for yet).
+	var m := max_level(i)
+	while m > 1 and population < height_pop(i, stage_at(i, m)):
+		m -= 1
+	return m
+
+
+func tall_value_needed(i: int, s: int) -> float:
+	# Land value plot i needs to build to stage s: less when the town is short of space.
+	var base: float = Settings.TALL_VALUE_NEEDED[mini(s, Settings.TALL_VALUE_NEEDED.size() - 1)]
+	if base <= 0.0:
+		return 0.0
+	return base - Settings.TALL_DEMAND_DISCOUNT * shortage_for(tiles[i])
+
+
+func height_tier() -> int:
+	# How many of the height milestones (HEIGHT_POP, TALL_OUTSIDE_CBD_POP) the town has passed.
+	var n := 0
+	for p: int in Settings.HEIGHT_POP:
+		if p > 0 and population >= p:
+			n += 1
+	return n
+
+
+static func _thousands(n: int) -> String:
+	var s := str(n)
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.right(3) + out
+		s = s.left(s.length() - 3)
+	return s + out
+
+
 func _skyscraper_problem(i: int) -> String:
 	# Skyscrapers need a big town and transport to bring the people in ("" = fine).
-	if population < Settings.SKYSCRAPER_POP:
-		return "waiting to build a skyscraper: needs a town of %d people" % Settings.SKYSCRAPER_POP
+	var next: int = stage_at(i, levels[i] + 1)
+	if population < height_pop(i, next):
+		return "waiting to build taller: needs a town of %s people" % _thousands(height_pop(i, next))
 	_update_coverage()
 	if _transit[i] == 0:
 		return "waiting to build a skyscraper: needs a railway station or bus depot within %d m" \
@@ -3265,7 +3700,7 @@ func _update_land_value() -> void:
 				if levels[i] > 0:
 					_spread(i, 3, Settings.OFFICE_BONUS * stage(i))
 			_:
-				if is_building(t) and not is_project_tile(t):   # (company projects: capped, below)
+				if is_building(t) and not is_project_tile(t) and not is_block_part(i):   # (company projects: capped, below)
 					var amount: float = info(t).get("value", 0.0)
 					var radius: int = info(t).get("radius", 0)
 					if amount != 0.0:
@@ -3665,6 +4100,8 @@ func _measure_happiness() -> void:
 	parts["cost"] = -campus_price_rise() / Settings.COST_MAX_RISE * Settings.COST_EFFECT
 	# Fairness: residents resent a Tech zone paying far less tax than they do.
 	parts["fairness"] = -tech_unfairness() * Settings.TECH_FAIRNESS_EFFECT
+	# Decisions: what residents made of what the mayor built or agreed lately.
+	parts["decisions"] = decisions_feeling()
 	happiness_parts = parts
 	happiness = (clampf(1.0 + _sum_parts(parts.keys()), -1.0, 2.0) + 1.0) / 3.0
 
@@ -3675,6 +4112,250 @@ func _sum_parts(names: Array) -> float:
 		var v: float = happiness_parts.get(key, 0.0)
 		total += v
 	return total
+
+
+# --- Residents' reactions ---
+# Build something people mind (or like) near homes, bulldoze it, or answer a
+# company's letter, and residents say so: a reaction with a few quotes
+# (Residents, residents.gd) and an effect on happiness (Settings.REACTIONS,
+# the part "decisions") that fades over REACTION_MONTHS. Only real neighbours
+# speak about buildings: at least REACTION_MIN_PEOPLE living within
+# REACTION_RADIUS tiles. The same thing near the same place isn't said twice
+# within REACTION_COOLDOWN months, so dragging out a zone in pieces is one reaction.
+
+const REACTION_TILES := {Tile.INDUSTRY: "industry", Tile.POWER_PLANT: "coal", Tile.GAS: "gas",
+	Tile.NUCLEAR: "nuclear", Tile.LANDFILL: "rubbish", Tile.INCINERATOR: "rubbish",
+	Tile.AIRPORT: "airport", Tile.STADIUM: "stadium",
+	Tile.DATA_CENTRE: "data_centre", Tile.AI_DATA_CENTRE: "data_centre", Tile.CHIP_FACTORY: "chip_factory",
+	Tile.LAUNCH_SITE: "launch_site", Tile.GIGAFACTORY: "gigafactory", Tile.TECH_CAMPUS: "campus",
+	Tile.PARK: "park", Tile.WOODLAND: "park",
+	Tile.SCHOOL: "school", Tile.COLLEGE: "school", Tile.UNIVERSITY: "school",
+	Tile.HOSPITAL: "hospital", Tile.CLINIC: "hospital", Tile.POLICE: "police", Tile.POLICE_OFFICE: "police",
+	Tile.FIRE: "fire", Tile.FIRE_SMALL: "fire", Tile.LIBRARY: "library", Tile.MUSEUM: "library",
+	Tile.STATION: "transport", Tile.BUS_DEPOT: "transport"}
+const PROJECT_REACTIONS := ["data_centre", "chip_factory", "launch_site", "gigafactory", "campus"]
+
+
+func reaction_key(i: int) -> String:
+	# What residents would talk about on this tile ("" for nothing).
+	if tiles[i] == Tile.ROAD:
+		return "motorway" if road_kind[i] == Settings.MOTORWAY else ""
+	var key: String = REACTION_TILES.get(tiles[i], "")
+	return key
+
+
+func _reaction_name(t: int) -> String:
+	# "coal power plant", "industrial zone", "school": the thing, in lower case.
+	match t:
+		Tile.INDUSTRY:
+			return "industrial zone"
+		Tile.PARK:
+			return "park"
+		Tile.ROAD:
+			return "motorway"
+	var n: String = service_name(t) if is_service(t) else building_name(t)
+	return n.to_lower() if n != "" else "building"
+
+
+func people_near(spots: Array[int], r: int) -> int:
+	# Residents living within r tiles of any of these tiles (counted once each).
+	var seen := {}
+	var n := 0
+	for i: int in spots:
+		var cx := i % w
+		var cy := i / w
+		for y in range(maxi(cy - r, 0), mini(cy + r, h - 1) + 1):
+			for x in range(maxi(cx - r, 0), mini(cx + r, w - 1) + 1):
+				var j := y * w + x
+				if tiles[j] == Tile.HOMES and levels[j] > 0 and not seen.has(j):
+					seen[j] = true
+					n += units(j)
+	return n
+
+
+func react_to_drag(spots: Array[int], before: Array[int]) -> int:
+	# A drag changed these tiles (before: what each was). If it built or
+	# bulldozed something neighbours mind or like, they react. Returns the
+	# reaction's id, or -1 if nobody said anything.
+	for k: int in spots.size():
+		var i := spots[k]
+		var was := before[k] if k < before.size() else Tile.EMPTY
+		var key := reaction_key(i)
+		if key != "" and (was != tiles[i] or key == "motorway"):
+			var effect: float = Settings.REACTIONS.get(key, 0.0)
+			if key in PROJECT_REACTIONS and population >= Settings.JOBS_START_POP \
+					and unemployment() > Settings.JOBS_SLACK:
+				effect += Settings.REACTION_JOBS_BONUS
+			return _react_near(key, effect, spots, _reaction_name(tiles[i]), "")
+	# Bulldozed: losing something people liked hurts; losing something they hated is a relief.
+	for k: int in spots.size():
+		var i := spots[k]
+		if tiles[i] != Tile.EMPTY or k >= before.size():
+			continue
+		var gone: String = REACTION_TILES.get(before[k], "")
+		if gone == "" or gone in PROJECT_REACTIONS:
+			continue
+		var was_effect: float = Settings.REACTIONS.get(gone, 0.0)
+		if was_effect > 0.0:
+			return _react_near("lost_good", -was_effect * 1.5, spots, _reaction_name(before[k]), "")
+		if was_effect < 0.0:
+			return _react_near("gone_bad", -was_effect * 0.5, spots, _reaction_name(before[k]), "")
+	return -1
+
+
+func _react_near(key: String, effect: float, spots: Array[int], what: String, company: String) -> int:
+	# Neighbours of these tiles react, if enough live close by.
+	if spots.is_empty():
+		return -1
+	var people := people_near(spots, Settings.REACTION_RADIUS)
+	if people < Settings.REACTION_MIN_PEOPLE:
+		return -1
+	var tile := spots[spots.size() / 2]
+	for r: Dictionary in reactions:
+		var t: int = r["tile"]
+		if String(r["key"]) == key and month - int(r["month"]) < Settings.REACTION_COOLDOWN and t >= 0 \
+				and maxi(absi(t % w - tile % w), absi(t / w - tile / w)) <= Settings.REACTION_RADIUS * 2:
+			return -1
+	var share := clampf(float(people) / Settings.REACTION_FULL_PEOPLE, 1.0 / 3.0, 1.0)
+	return _add_reaction(key, effect * share, tile, people, what, company)
+
+
+func _react_to_answer(letter: Dictionary, yes: bool) -> void:
+	# The whole town's view of an answer to a company (or of letting it lapse).
+	if population < Settings.REACTION_MIN_PEOPLE:
+		return
+	var kind := String(letter.get("kind", ""))
+	var company := String(letter.get("company", ""))
+	var key := ""
+	if Settings.PROJECTS.has(kind) and not yes:
+		if population >= Settings.JOBS_START_POP and unemployment() > Settings.JOBS_SLACK:
+			key = "no_jobs"
+		elif kind in ["data_centre", "ai_data_centre", "chip_factory", "launch_site"]:
+			key = "no_relief"
+		else:
+			key = "no_shrug"
+	elif kind == "more_power":
+		key = "power_yes" if yes else "power_no"
+	elif kind == "musk_threat":
+		key = "musk_gave_in" if yes else "musk_stood_firm"
+	if key != "":
+		var effect: float = Settings.REACTIONS.get(key, 0.0)
+		_add_reaction(key, effect, -1, population, "", company)
+
+
+func _add_reaction(key: String, effect: float, tile: int, people: int, what: String, company: String) -> int:
+	reaction_count += 1
+	var seed := absi(hash("%s %d %d" % [key, tile, month + reaction_count]))
+	reactions.append({"id": reaction_count, "key": key, "month": month, "tile": tile, "effect": effect,
+		"headline": Residents.headline(key, what, company), "about": Residents.about(key, what, company),
+		"quotes": Residents.quotes(key, seed, what, company), "people": people})
+	while reactions.size() > Settings.REACTION_LOG_MAX:
+		reactions.pop_front()
+	new_reactions.append(reaction_count)
+	_refresh_decisions()
+	return reaction_count
+
+
+func drop_reaction(id: int) -> void:
+	# Undo took the building away again, so nobody said anything after all.
+	for k: int in reactions.size():
+		if int(reactions[k]["id"]) == id:
+			reactions.remove_at(k)
+			break
+	new_reactions.erase(id)
+	_refresh_decisions()
+
+
+func reaction_by_id(id: int) -> Dictionary:
+	for r: Dictionary in reactions:
+		if int(r["id"]) == id:
+			return r
+	return {}
+
+
+func reaction_now(r: Dictionary) -> float:
+	# What a reaction still does to happiness, in appeal points: all of it at
+	# first, fading to nothing over REACTION_MONTHS.
+	var age := month - int(r["month"])
+	if age >= Settings.REACTION_MONTHS or age < 0:
+		return 0.0
+	return float(r["effect"]) * (1.0 - float(age) / Settings.REACTION_MONTHS)
+
+
+func decisions_feeling() -> float:
+	var total := 0.0
+	for r: Dictionary in reactions:
+		total += reaction_now(r)
+	return clampf(total, -Settings.REACTION_MAX, Settings.REACTION_MAX)
+
+
+func worst_reaction() -> Dictionary:
+	# The reaction still costing the most happiness ({} if none does).
+	var worst := {}
+	var low := 0.0
+	for r: Dictionary in reactions:
+		var v := reaction_now(r)
+		if v < low:
+			low = v
+			worst = r
+	return worst
+
+
+func _refresh_decisions() -> void:
+	# A reaction changes happiness straight away, not only next month.
+	if happiness_parts.is_empty():
+		return
+	happiness_parts["decisions"] = decisions_feeling()
+	happiness = (clampf(1.0 + _sum_parts(happiness_parts.keys()), -1.0, 2.0) + 1.0) / 3.0
+
+
+func local_view(letter: Dictionary) -> String:
+	# What locals would make of saying yes, for the letter card ("" if nothing to say).
+	var kind := String(letter.get("kind", ""))
+	var lines: Array[String] = []
+	var out_of_work := population >= Settings.JOBS_START_POP and unemployment() > Settings.JOBS_SLACK
+	if Settings.PROJECTS.has(kind):
+		var near := _people_near_tech_zone()
+		match kind:
+			"data_centre", "ai_data_centre":
+				lines.append("neighbours dread the hum")
+				var small: Dictionary = (Settings.PROJECTS[kind]["scales"] as Array)[0]
+				if power_supply - power_used < int(small["power"]):
+					lines[0] += ", and power is tight, so bills would rise"
+			"chip_factory":
+				lines.append("neighbours will object to the fumes")
+			"launch_site":
+				lines.append("anyone near the coast will hear every launch")
+			"gigafactory":
+				lines.append("people like the jobs but not the lorries")
+			"campus":
+				lines.append("renters fear prices going up" if housing_shortage() > 0.0 else "most like the jobs; renters worry about prices")
+		if out_of_work:
+			lines.append("with people out of work, saying no would be unpopular")
+		var text := "What locals think:"
+		for line: String in lines:
+			text += " %s%s." % [line.left(1).to_upper(), line.substr(1)]
+		if near >= Settings.REACTION_MIN_PEOPLE:
+			text += " About %d people live close to your Tech zone." % near
+		return text
+	match kind:
+		"more_power":
+			return "What locals think: more power for the robots means higher bills for them. Saying no pleases them."
+		"musk_threat":
+			return "What locals think: giving in would look unfair. Standing firm pleases them."
+		"takeover":
+			return "What locals think: the halls' neighbours will hear the hum again."
+	return ""
+
+
+func _people_near_tech_zone() -> int:
+	var zone: Array[int] = []
+	for i in w * h:
+		if district[i] == Settings.TECH_ZONE and water[i] == 0:
+			zone.append(i)
+	if zone.size() > 2000:
+		return 0      # (a huge zone: not worth the count)
+	return people_near(zone, Settings.REACTION_RADIUS)
 
 
 func unemployment() -> float:
@@ -3730,6 +4411,10 @@ func unhappy_reasons(count: int = 2) -> Array[String]:
 func complaint_text(key: String) -> String:
 	var entry: Array = COMPLAINTS.get(key, ["", ""])
 	var text: String = entry[0]
+	if key == "decisions":
+		var worst := worst_reaction()
+		if not worst.is_empty():
+			text += ", like %s" % String(worst.get("about", ""))
 	return text
 
 
@@ -3829,7 +4514,7 @@ func demand_room() -> Dictionary:
 		var t: int = tiles[i]
 		if not out.has(t) or abandoned[i] == 1 or startup_plots.has(i):
 			continue
-		var extra := units_at_stage(t, stage_at(i, max_level(i))) - units(i)
+		var extra := units_at_stage(t, stage_at(i, level_cap(i))) - units(i)
 		if extra > 0:
 			var d: int = 0 if t == Tile.INDUSTRY else density[i]
 			out[t][d] = int(out[t][d]) + extra
@@ -4500,8 +5185,12 @@ func to_save() -> Dictionary:
 		"letters": letters.duplicate(true),
 		"startups": startups.duplicate(true),
 		"letter_log": letter_log.duplicate(true),
+		"reactions": reactions.duplicate(true),
+		"reaction_count": reaction_count,
 		"golden_gate": golden_gate.duplicate(),
 		"reclaimed": _reclaimed_list(),
+		"blocks": _block_list(),
+		"arcology_fill": arcology_fill,
 		"empty_sites": empty_sites.duplicate(true),
 		"deals": deals.duplicate(true),
 		"investor_appetite": investor_appetite,
@@ -4531,6 +5220,10 @@ func _reclaimed_list() -> Array:
 
 
 func from_save(data: Dictionary) -> void:
+	_height_tier_seen = -1
+	blocks.fill(-1)
+	arcology_fill = clampf(float(data.get("arcology_fill", 0.0)), 0.0, 1.0)
+	_pending_blocks = data.get("blocks", [])     # (set once the tiles are in: _restore_blocks)
 	_restore_coast(data.get("reclaimed", []))     # (before the tiles: they check the water)
 	var saved_tiles: Array = data.get("tiles", [])
 	var saved_levels: Array = data.get("levels", [])
@@ -4612,4 +5305,5 @@ func from_save(data: Dictionary) -> void:
 	_coverage_dirty = true
 	_traffic_dirty = true             # (traffic isn't saved: it's worked out again from the town)
 	layout_version += 1
+	_restore_blocks()
 	recount()

@@ -132,6 +132,7 @@ func _run() -> void:
 	await _road_types()
 	await _bridges()
 	await _reclaim()
+	await _reactions()
 	await _services()
 	await _feedback_fixes()
 	await _tech_zone()
@@ -145,6 +146,7 @@ func _run() -> void:
 	await _education()
 	await _examples()
 	await _new_buildings()
+	await _big_buildings()
 	_check_players_save(players, players_time)
 	print("[play] done: %d passed, %d failed" % [_passed, _failed])
 	get_tree().quit(1 if _failed > 0 else 0)
@@ -153,6 +155,168 @@ func _run() -> void:
 func _check_players_save(path: String, was: int) -> void:
 	var now := FileAccess.get_modified_time(path) if FileAccess.file_exists(path) else 0
 	check(now == was, "the player's own save (%s) was left untouched" % path)
+
+
+func _big_buildings() -> void:
+	# Big buildings and merged towers (Dec 2026), in the example city (loaded just
+	# before): a mall, an arena and an arcology placed with the mouse on a square
+	# of plots, whole or not at all; undo, only one arena, save and load,
+	# bulldozing one plot takes the whole building; four towers merging into one.
+	var T := Simulation.Tile
+	var ids := {}
+	for item: Dictionary in game.call("_menu_items"):
+		ids[item["id"]] = item
+	check(ids.has("shopping_mall") and ids.has("arena") and ids.has("convention_centre") and ids.has("arcology"),
+		"big buildings: all four in the Build menu")
+	sim.money = 2000000
+	game.call("_set_speed", 0)
+	var mall := _big_spot(3)
+	check(mall.x >= 0, "big buildings: a clear 3 x 3 spot by a road at %s" % mall)
+	if mall.x < 0:
+		return
+	var a := mall.y * sim.w + mall.x
+	await _pick_item("big", "shopping_mall")
+	hud.call("set_build_open", false)
+	await _look_at(mall + Vector2i(1, 1), PLAY_DISTANCE * 0.6, -40.0, 42.0, [])
+	var money0: int = sim.money
+	var jobs0: int = sim.shop_jobs
+	await _drag(_screen_of(mall + Vector2i(1, 1)), _screen_of(mall + Vector2i(1, 1)))
+	await _frames(3)
+	var whole := true
+	for k: int in sim.block_tiles(a):
+		if sim.tiles[k] != T.SHOPPING_MALL or sim.blocks[k] != a:
+			whole = false
+	var spent: int = money0 - sim.money
+	check(whole and sim.count_of(T.SHOPPING_MALL) == 1 and spent >= 18000 and spent < 22000,
+		"big buildings: a click puts the mall on 3 x 3 plots, one building, for %s" % Hud.money_text(spent))
+	check(sim.building_working(a) and sim.shop_jobs >= jobs0 + 850,
+		"big buildings: the mall works and brings its shop jobs (%d -> %d)" % [jobs0, sim.shop_jobs])
+	var text := String(game.call("_tile_text", a + sim.w + 1))
+	check(text.begins_with("Shopping mall"), "big buildings: its hover says what it is (%s)" % text.get_slice("\n", 0))
+	await _shot("p64_big_mall")
+	await _key(KEY_Z, true)
+	await _frames(2)
+	check(sim.tiles[a] == T.EMPTY and sim.tiles[a + 2 * sim.w + 2] == T.EMPTY and sim.blocks[a] == -1 and sim.money == money0,
+		"big buildings: undo takes the whole mall away, with the money")
+	_place("shopping_mall", mall + Vector2i(1, 1))
+	check(sim.tiles[a] == T.SHOPPING_MALL, "big buildings: the mall again")
+	var data := sim.to_save()
+	sim.from_save(data)
+	check(sim.blocks[a + 2 * sim.w + 2] == a and sim.count_of(T.SHOPPING_MALL) == 1, "big buildings: saved and loaded whole")
+	# Bulldozing one plot takes down the whole building (and undo puts it all back).
+	_place("bulldoze", mall + Vector2i(2, 2))
+	check(sim.tiles[a] == T.EMPTY and sim.tiles[a + sim.w] == T.EMPTY and sim.blocks[a] == -1,
+		"big buildings: bulldozing one plot takes down the whole mall")
+	await _key(KEY_Z, true)
+	await _frames(2)
+	check(sim.tiles[a] == T.SHOPPING_MALL and sim.blocks[a + 2 * sim.w + 2] == a and sim.building_working(a),
+		"big buildings: undo puts the whole mall back")
+	# Only one arena; the second is refused.
+	var arena := _big_spot(2)
+	if arena.x >= 0:
+		_place("arena", arena)
+		var arena_i := arena.y * sim.w + arena.x
+		check(sim.tiles[arena_i] == T.ARENA and sim.count_of(T.ARENA) == 1, "big buildings: an arena on 2 x 2 plots")
+		var again := _big_spot(2)
+		if again.x >= 0:
+			_place("arena", again)
+			check(sim.tiles[again.y * sim.w + again.x] != T.ARENA and sim.count_of(T.ARENA) == 1,
+				"big buildings: only one arena")
+	# An arcology, unlocked at 80,000 people: fills as people want to move in.
+	var arco := _big_spot(3)
+	if arco.x >= 0:
+		game.call("_choose_item", "arcology")
+		var why := String(game.call("_why_cant_build", arco))
+		check(why.contains("needs a town of"), "big buildings: the arcology is locked in a town this size (%s)" % why)
+		sim.population = 90000
+		_place("arcology", arco + Vector2i(1, 1))
+		var arco_i := arco.y * sim.w + arco.x
+		check(sim.tiles[arco_i] == T.ARCOLOGY and sim.blocks[arco_i] == arco_i, "big buildings: an arcology placed")
+		sim.demand[T.HOMES] = 4000.0
+		for m: int in 3:
+			sim.call("_fill_arcology")
+			sim.demand[T.HOMES] = 4000.0
+		sim.recount()
+		check(sim.arcology_fill > 0.05 and sim.arcology_people() > 400,
+			"big buildings: the arcology fills as people want to move in (%d%%, %d people)" % [
+			roundi(sim.arcology_fill * 100.0), sim.arcology_people()])
+		game.set("_buildings_dirty", true)
+		game.set("_ground_dirty", true)
+		await _frames(3)
+		await _look_at(arco + Vector2i(1, 1), PLAY_DISTANCE * 0.9, -40.0, 30.0, [])
+		await _shot("p65_big_arcology")
+	# Four towers merging into one.
+	var merged := _merge_four()
+	check(merged >= 0, "merged towers: four high-density towers join into one building (at %d)" % merged)
+	if merged >= 0:
+		var people_each := sim.units(merged)
+		check(people_each == roundi(sim.units_at_stage(T.HOMES, sim.stage(merged)) * Settings.MERGE_BONUS),
+			"merged towers: each plot of it holds %d%% more (%d)" % [roundi((Settings.MERGE_BONUS - 1.0) * 100.0), people_each])
+		var d2 := sim.to_save()
+		sim.from_save(d2)
+		check(sim.blocks[merged + sim.w + 1] == merged, "merged towers: kept by a save")
+		game.set("_buildings_dirty", true)
+		game.set("_ground_dirty", true)
+		await _frames(3)
+		var m := Vector2i(merged % sim.w, merged / sim.w)
+		await _look_at(m, PLAY_DISTANCE * 0.8, -40.0, 30.0, [])
+		await _shot("p66_merged_tower")
+		_place("bulldoze", m + Vector2i(1, 1))
+		check(sim.tiles[merged] == T.EMPTY and sim.blocks[merged] == -1,
+			"merged towers: bulldozing one plot takes down the whole building")
+
+
+func _big_spot(n: int) -> Vector2i:
+	# Top-left of an n x n square of open, flat, dry land with a road beside it.
+	var water: PackedByteArray = game.get("water")
+	var slope: PackedFloat32Array = game.get("slope")
+	for y: int in range(4, sim.h - n - 4):
+		for x: int in range(4, sim.w - n - 4):
+			var ok := true
+			var road := false
+			for dy: int in n:
+				for dx: int in n:
+					var i := (y + dy) * sim.w + x + dx
+					if sim.tiles[i] != Simulation.Tile.EMPTY or water[i] == 1 or slope[i] > Settings.MAX_SLOPE_M * 0.8:
+						ok = false
+					elif sim.near_road(i) and _powered_road_beside(i):
+						road = true
+			if ok and road:
+				return Vector2i(x, y)
+	return Vector2i(-1, -1)
+
+
+func _powered_road_beside(i: int) -> bool:
+	# A road next to this tile that carries power (so a building here would work).
+	for d: int in [1, -1, sim.w, -sim.w]:
+		var k := i + d
+		if k >= 0 and k < sim.w * sim.h and sim.tiles[k] == Simulation.Tile.ROAD and sim.powered[k] == 1:
+			return true
+	return false
+
+
+func _merge_four() -> int:
+	# A 2 x 2 of tall high-density homes by a road (made on open land if the city
+	# has none), merged by the town's own rule (tried until the chance comes up).
+	var spot := _big_spot(2)
+	if spot.x < 0:
+		return -1
+	var a := spot.y * sim.w + spot.x
+	for k: int in [a, a + 1, a + sim.w, a + sim.w + 1]:
+		sim.set_tile(k, Simulation.Tile.HOMES, 2)
+		sim.levels[k] = sim.max_level(k)
+		while sim.levels[k] > 1 and sim.stage(k) > 7:
+			sim.levels[k] -= 1
+	sim.recount()
+	if not sim.call("_can_merge", a, {}):
+		return -1
+	for tries: int in 200:
+		sim.demand[Simulation.Tile.HOMES] = 100000.0
+		sim.call("_merge_blocks")
+		if sim.blocks[a] == a:
+			sim.recount()
+			return a
+	return -1
 
 
 func _new_buildings() -> void:
@@ -207,19 +371,25 @@ func _new_buildings() -> void:
 	check(sim.airports_open == 1 and terminals.size() == 1, "airport: the city's airport is open")
 	if terminals.size() == 1:
 		var terminal: int = terminals[0]     # (the sim's own list is cleared when the airport closes)
-		check(sim.building_status(terminal).begins_with("open") and sim.airport_role_at(terminal) == Simulation.AirportRole.TERMINAL,
-			"airport: its terminal says so (%s)" % sim.building_status(terminal))
+		check(sim.building_status(terminal).begins_with("open"), "airport: its terminal says so (%s)" % sim.building_status(terminal))
 		var runway: Array[int] = []
+		var laid_out := {}
 		for i: int in sim.w * sim.h:
-			if sim.tiles[i] == T.AIRPORT and sim.airport_role_at(i) == Simulation.AirportRole.RUNWAY:
-				runway.append(i)
+			if sim.tiles[i] == T.AIRPORT:
+				var role: int = sim.airport_role_at(i)
+				laid_out[role] = int(laid_out.get(role, 0)) + 1
+				if role == Simulation.AirportRole.RUNWAY:
+					runway.append(i)
 		check(runway.size() >= Settings.AIRPORT_MIN_RUNWAY, "airport: a runway of %d m" % (runway.size() * 50))
+		check(int(laid_out.get(Simulation.AirportRole.TERMINAL, 0)) >= Settings.AIRPORT_TERMINAL_MIN and int(laid_out.get(Simulation.AirportRole.GATE, 0)) >= Settings.AIRPORT_TERMINAL_MIN
+			and int(laid_out.get(Simulation.AirportRole.GARAGE, 0)) >= 2 and int(laid_out.get(Simulation.AirportRole.TOWER, 0)) == 1 and int(laid_out.get(Simulation.AirportRole.HANGAR, 0)) >= 2,
+			"airport: laid out with a long terminal, gates, multi-storey car parks, a tower and hangars (%s)" % str(laid_out))
 		var shops_before := sim.demand_for(T.SHOPS)
 		# (Cut right across the airfield: with only one strip cut, the next becomes the runway.)
 		var cut: int = runway[runway.size() / 2]
 		var top := cut
 		var bottom := cut
-		var across: int = 1 if sim.airport_role[cut] & 8 != 0 else sim.w
+		var across: int = 1 if sim.airport_role[cut] & Simulation.AIRPORT_NS != 0 else sim.w
 		while sim.tiles[top - across] == T.AIRPORT:
 			top -= across
 		while sim.tiles[bottom + across] == T.AIRPORT:
@@ -3453,6 +3623,145 @@ func _reclaim() -> void:
 	check(water[far_i] == 1 and sim.reclaimed_tiles() == 0 and absf(world.height_at(world.tile_centre(far).x,
 		world.tile_centre(far).y)) > 0.5 and world.height_at(world.tile_centre(far).x, world.tile_centre(far).y) < 0.0,
 		"reclaim: a new city has the map's own coast again")
+
+
+func _reactions() -> void:
+	# Residents' reactions (Nov 2026): a coal plant built next to homes with the
+	# mouse gets the neighbours talking (a card, happiness down); undo takes it
+	# back; the same again close by isn't said twice; a park pleases, knocking it
+	# down upsets; far from homes nobody speaks; it fades; a letter card says what
+	# locals think and turning a company down gets the town's view; Records lists
+	# them; a save keeps them and an old save has none.
+	var T := Simulation.Tile
+	await _open_new_city_from_menu()
+	await _key(KEY_1)
+	await _key(KEY_ENTER)
+	await _wait(0.2)
+	game.call("_set_speed", 0)
+	var o := _find_land(22, 14)
+	check(o.x >= 0, "reactions: flat land for a street at %s" % o)
+	if o.x < 0:
+		return
+	sim.money = 500000
+	_place("road", o + Vector2i(0, 4), o + Vector2i(21, 4))
+	_place("homes_0", o + Vector2i(0, 2), o + Vector2i(7, 3))
+	_place("homes_0", o + Vector2i(0, 5), o + Vector2i(7, 6))
+	for y: int in range(o.y, o.y + 8):
+		for x: int in range(o.x, o.x + 8):
+			if sim.tiles[y * sim.w + x] == T.HOMES:
+				sim.levels[y * sim.w + x] = 2
+	sim.recount()
+	sim.new_reactions.clear()
+	check(sim.reactions.is_empty() and float(sim.happiness_parts.get("decisions", 0.0)) == 0.0,
+		"reactions: zoning homes says nothing (%d people)" % sim.population)
+	game.set("_buildings_dirty", true)
+	game.call("_refresh_hud")
+	# A coal plant beside them, with the mouse.
+	var coal := o + Vector2i(10, 2)
+	var happy0: float = sim.happiness
+	await _look_at(o + Vector2i(8, 4), PLAY_DISTANCE * 0.6, -40.0, 42.0, [coal])
+	await _pick_item("power", "coal")
+	await _drag(_screen_of(coal), _screen_of(coal))
+	await _frames(3)
+	var card: PanelContainer = hud.get("_reaction_card")
+	var title: Label = hud.get("_reaction_title")
+	var said: Dictionary = sim.reactions.back() if not sim.reactions.is_empty() else {}
+	check(sim.tiles[coal.y * sim.w + coal.x] == T.POWER_PLANT and String(said.get("key", "")) == "coal"
+		and float(said.get("effect", 0.0)) < 0.0 and (said.get("quotes", []) as Array).size() == 2,
+		"reactions: the neighbours speak up about a coal plant next door (%s)" % [said.get("quotes", [])])
+	# (This street has no power or water, so happiness may already be at 0%: check the part.)
+	check(card.visible and title.text.contains("coal power plant") and sim.happiness <= happy0
+		and is_equal_approx(float(sim.happiness_parts.get("decisions", 0.0)), sim.reaction_now(said)),
+		"reactions: the card shows it (%s) and happiness counts it at once (decisions %.3f)" % [title.text,
+		float(sim.happiness_parts.get("decisions", 0.0))])
+	hud.call("set_build_open", false)
+	await _shot("p61_reaction_card")
+	# Undo: the plant goes, and so does what they said.
+	await _key(KEY_Z, true)
+	await _frames(3)
+	check(sim.reactions.is_empty() and not card.visible and is_equal_approx(sim.happiness, happy0),
+		"reactions: undo takes the plant and the reaction back")
+	await _pick_item("power", "coal")
+	await _drag(_screen_of(coal), _screen_of(coal))
+	await _frames(2)
+	var after_one: int = sim.reactions.size()
+	await _drag(_screen_of(coal + Vector2i(2, 0)), _screen_of(coal + Vector2i(2, 0)))
+	await _frames(2)
+	check(after_one == 1 and sim.reactions.size() == 1 and sim.tiles[coal.y * sim.w + coal.x + 2] == T.POWER_PLANT,
+		"reactions: a second coal plant beside the first isn't said twice")
+	# Something they like, then knocking it down.
+	var park := o + Vector2i(3, 8)
+	await _pick_item("leisure", "park")
+	await _drag(_screen_of(park), _screen_of(park))
+	await _frames(2)
+	said = sim.reactions.back()
+	check(String(said["key"]) == "park" and float(said["effect"]) > 0.0 and hud.call("reaction_shown"),
+		"reactions: a park by the homes pleases them (%s)" % [said["quotes"]])
+	await _pick_item("roads", "bulldoze")
+	await _drag(_screen_of(park), _screen_of(park))
+	await _frames(2)
+	said = sim.reactions.back()
+	check(String(said["key"]) == "lost_good" and float(said["effect"]) < 0.0 and String(said["headline"]).contains("park"),
+		"reactions: knocking the park down upsets them (%s)" % said["headline"])
+	# Far from any homes: nobody to complain.
+	var count: int = sim.reactions.size()
+	_place("landfill", o + Vector2i(20, 12))
+	check(sim.tiles[(o.y + 12) * sim.w + o.x + 20] == T.LANDFILL and sim.reactions.size() == count,
+		"reactions: a landfill far from homes says nothing")
+	# What they said fades.
+	var first: Dictionary = sim.reactions[0]
+	var full: float = sim.reaction_now(first)
+	sim.month += Settings.REACTION_MONTHS / 2
+	sim.recount()
+	var half: float = sim.reaction_now(first)
+	sim.month += Settings.REACTION_MONTHS
+	sim.recount()
+	check(absf(half - full * 0.5) < 0.001 and sim.reaction_now(first) == 0.0
+		and float(sim.happiness_parts.get("decisions", 0.0)) == 0.0,
+		"reactions: fade to half in %d months and to nothing in %d" % [Settings.REACTION_MONTHS / 2, Settings.REACTION_MONTHS])
+	# A company's letter: what locals think, and the town's view of a no.
+	var letter := Companies.project_letter("gigafactory", RandomNumberGenerator.new(), [])
+	var id: int = sim.call("_send_letter", letter)
+	hud.open_letter(id)
+	await _wait(0.3)
+	var locals: Label = hud.get("_letter_locals")
+	check(locals.visible and locals.text.begins_with("What locals think"),
+		"reactions: the letter card says what locals think (%s)" % locals.text)
+	await _shot("p62_reaction_letter")
+	var no := _find_button(hud.letter_panel, "No thanks")
+	check(no != null, "reactions: the letter has a No thanks button")
+	if no != null:
+		await _click(no)
+	said = sim.reactions.back()
+	check(String(said["key"]).begins_with("no_") and String(said["headline"]).contains(String(letter["company"]))
+		and int(said["tile"]) == -1 and card.visible,
+		"reactions: turning down %s gets the town's view (%s: %s)" % [letter["company"], said["key"], said["quotes"]])
+	# Records lists them, from the City panel.
+	game.call("_refresh_hud")
+	var button: Button = hud.get("_reactions_button")
+	check(button.visible and button.text.begins_with("What residents say"), "reactions: the City panel has %s" % button.text)
+	await _click(hud.get("_city_button"))
+	await _click(button)
+	await _wait(0.3)
+	var box: VBoxContainer = hud.get("_records_box")
+	check(hud.records_open() and String(hud.get("_records_tab")) == "residents" and box.get_child_count() == sim.reactions.size(),
+		"reactions: Records > Residents lists all %d" % sim.reactions.size())
+	await _shot("p63_reaction_records")
+	hud.close_records()
+	if hud.city_panel.visible:
+		await _click(hud.get("_city_button"))
+	# Saved and loaded; a save from before has none.
+	var data := sim.to_save()
+	var n: int = sim.reactions.size()
+	sim.from_save(data)
+	check(sim.reactions.size() == n and (sim.reactions.back()["quotes"] as Array).size() == 2,
+		"reactions: saved and loaded (%d)" % n)
+	data.erase("reactions")
+	data.erase("reaction_count")
+	sim.from_save(data)
+	sim.recount()
+	check(sim.reactions.is_empty() and float(sim.happiness_parts.get("decisions", 0.0)) == 0.0,
+		"reactions: an old save has none")
 
 
 func _road_types() -> void:

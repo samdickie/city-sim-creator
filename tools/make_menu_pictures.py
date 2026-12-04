@@ -1131,6 +1131,67 @@ def normal():
     model("ca_mainstreet2", 12.0, 3.0, 15.5, 13.0, 10.2, STUCCO_PEACH, CLAY_TILE)
 
 
+# Big buildings (Dec 2026): a square of plots each in the game, shown here in the
+# one 50 m frame at a smaller scale (world3d _plan_mall, _plan_arena,
+# _plan_convention_centre, _plan_arcology).
+MALL_STONE = (0.86, 0.82, 0.74)
+ARENA_GLASS = (0.30, 0.40, 0.48)
+ROOF_METAL = (0.62, 0.64, 0.66)
+
+
+def shopping_mall():
+    ground(PAVEMENT)
+    slab(0.0, 0.5, 48.0, 13.0, CAR_PARK)
+    for k in range(8):
+        car(-20 + k * 5.6, 3.0, CAR_PAINT[k % 5])
+    box(0.0, 16.0, 28.0, 16.0, 4.0, MALL_STONE)
+    box(0.0, 20.0, 22.0, 5.0, 1.4, ARENA_GLASS, 4.0, rough=0.2)
+    box(0.0, 14.0, 7.0, 3.0, 4.8, GLASS_FRAME, rough=0.2)
+    for side, colour in ((-1, (0.72, 0.36, 0.30)), (1, (0.30, 0.42, 0.56))):
+        box(side * 18.5, 13.0, 11.0, 22.0, 5.0, colour)
+        box(side * 18.5, 12.6, 8.0, 0.4, 1.3, TRIM, 3.0)
+    box(-22.0, 0.5, 0.5, 0.5, 7.0, CHARCOAL)
+    box(-22.0, 0.5, 2.6, 0.4, 2.0, (0.72, 0.36, 0.30), 5.0)
+    for along in (-12.0, 12.0):
+        palm(along, 13.5, 9.0)
+
+
+def arena():
+    ground(PAVEMENT)
+    cylinder(0.0, 24.0, 19.0, 4.0, ARENA_GLASS)
+    cylinder(0.0, 24.0, 21.0, 6.0, (0.86, 0.86, 0.84), 4.0)
+    cylinder(0.0, 24.0, 20.0, 0.6, (0.21, 0.28, 0.34), 10.0)
+    cylinder(0.0, 24.0, 18.0, 1.8, ROOF_METAL, 10.6, 0.75)
+    cylinder(0.0, 24.0, 12.0, 1.2, (0.70, 0.72, 0.74), 12.4, 0.6)
+    for along in (-22.0, 22.0):
+        palm(along, 3.0, 9.0)
+
+
+def convention_centre():
+    ground(PAVEMENT)
+    box(0.0, 18.0, 46.0, 28.0, 8.0, (0.90, 0.90, 0.88))
+    for k in range(4):
+        box(0.0, 18.0 + k * 7.0, 47.0, 6.5, 1.4 + k * 0.8, (0.94, 0.94, 0.92), 8.0)
+    box(0.0, 8.0, 34.0, 9.0, 10.0, GLASS_FRAME, rough=0.2)
+    box(0.0, 6.0, 38.0, 13.0, 0.6, (0.90, 0.90, 0.88), 10.0)
+    flags = ((0.80, 0.18, 0.16), (0.16, 0.34, 0.66), (0.95, 0.80, 0.25), (0.20, 0.55, 0.35))
+    for k in range(6):
+        box(-15 + k * 6, 2.0, 0.15, 0.15, 6.0, CHARCOAL)
+        box(-14.5 + k * 6, 2.0, 1.0, 0.06, 1.5, flags[k % 4], 4.4)
+
+
+def arcology():
+    ground(PAVEMENT)
+    z = 0.0
+    for k, (size, h) in enumerate(((46.0, 7.0), (36.0, 7.5), (27.0, 8.0), (19.0, 8.5))):
+        box(0.0, 25.0 - size / 2, size, size, h, (0.74, 0.74, 0.72) if k % 2 == 0 else (0.80, 0.78, 0.72), z, kind="stone")
+        z += h
+        box(0.0, 25.0 - size / 2 + 0.5, size - 1.0, size - 1.0, 0.5, (0.22, 0.40, 0.18), z)
+    box(0.0, 19.0, 12.0, 12.0, 26.0, OFFICE_GLASS, z, rough=0.15)
+    box(0.0, 20.5, 9.0, 9.0, 12.0, OFFICE_GLASS, z + 26.0, rough=0.15)
+    cylinder(0.0, 25.0, 0.4, 14.0, (0.80, 0.80, 0.80), z + 38.0, 0.3)
+
+
 ITEMS = {
     "homes_0": homes_0, "homes_1": homes_1, "homes_2": homes_2, "shops_0": shops_0, "shops_1": shops_1,
     "shops_2": shops_2, "offices_0": offices_0, "offices_1": offices_1, "offices_2": offices_2, "industry": industry, "road": road, "avenue": avenue, "motorway": motorway, "grid": grid, "bulldoze": bulldoze, "reclaim": reclaim, "park": park,
@@ -1144,12 +1205,14 @@ ITEMS = {
     "taj_mahal": taj_mahal, "opera_house": opera_house, "eiffel": eiffel, "empire_state": empire_state, "painted_ladies": painted_ladies, "coit_tower": coit_tower,
     "ferry_building": ferry_building, "fine_arts": fine_arts, "transamerica": transamerica,
     "salesforce_tower": salesforce_tower, "golden_gate": golden_gate, "alcatraz": alcatraz, "cbd": cbd, "tech_zone": tech_zone, "college": college, "university": university, "research_park": research_park, "conservation": conservation, "normal": normal,
+    "shopping_mall": shopping_mall, "arena": arena, "convention_centre": convention_centre, "arcology": arcology,
 }
 TALL = {"coal": 1.9, "incinerator": 1.7, "gas": 1.5, "nuclear": 1.45, "wind": 1.9, "cbd": 1.9, "power_line": 1.2, "harbour": 1.35,
         "marina": 1.2, "water_tower": 1.35, "stadium": 1.15, "town_hall": 1.25, "homes_2": 1.15,
         "hospital": 1.1, "shops_2": 1.15, "offices_1": 1.1, "offices_2": 1.6,
         "big_ben": 2.3, "liberty": 2.1, "eiffel": 2.9, "empire_state": 4.0, "taj_mahal": 1.2,
-        "coit_tower": 2.0, "ferry_building": 2.0, "fine_arts": 1.3, "transamerica": 4.6, "salesforce_tower": 5.4, "golden_gate": 1.7, "alcatraz": 1.2}
+        "coit_tower": 2.0, "ferry_building": 2.0, "fine_arts": 1.3, "transamerica": 4.6, "salesforce_tower": 5.4, "golden_gate": 1.7, "alcatraz": 1.2,
+        "arcology": 2.2}
 
 
 # ------------------------------------------------------------------ render

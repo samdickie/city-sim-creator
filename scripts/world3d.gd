@@ -106,7 +106,8 @@ enum Tile { EMPTY, ROAD, HOMES, SHOPS, INDUSTRY, POWER_PLANT, POWER_LINE, PARK,
 	INCINERATOR, DATA_CENTRE, GIGAFACTORY, TECH_CAMPUS, LAUNCH_SITE, AI_DATA_CENTRE,
 	COLLEGE, UNIVERSITY, RESEARCH_PARK,
 	PAINTED_LADIES, COIT_TOWER, FERRY_BUILDING, FINE_ARTS, TRANSAMERICA, SALESFORCE_TOWER,
-	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ }   # same order as simulation.gd
+	CHIP_FACTORY, GOLDEN_GATE, ALCATRAZ,
+	CONVENTION_CENTRE, SHOPPING_MALL, ARENA, ARCOLOGY }   # same order as simulation.gd
 
 const PADDING := 40            # tiles of scenery drawn beyond each map edge
 const ROAD_HALF_WIDTH := 6.0   # metres (tarmac plus pavements)
@@ -1353,7 +1354,7 @@ func refresh_ground(layout_changed: bool = true) -> void:
 			var t := tiles[i]
 			var warn := Color(0, 0, 0, 0)
 			if ZONE_TINTS.has(t):
-				if not sim.has_road_access(i):
+				if not sim.has_road_access(i) and not sim.block_has_road(i):
 					warn.r = 1.0
 				elif power[i] == 0:
 					warn.g = 1.0   # (shown as a floating icon, see _build_alerts)
@@ -1366,7 +1367,7 @@ func refresh_ground(layout_changed: bool = true) -> void:
 					warn.g = 1.0
 			elif t == Tile.AIRPORT:
 				# (Only the terminal needs the road: the hover text says what's missing.)
-				if sim.airport_role_at(i) == AIRPORT_TERMINAL and reach[i] > Settings.ROAD_REACH:
+				if sim.airport_role_at(i) == AIRPORT_TERMINAL and sim.airport_problem(i).contains("road"):
 					warn.r = 1.0
 			elif t == Tile.UNIVERSITY or t == Tile.RESEARCH_PARK:
 				# (One road for the whole campus: only warn if it isn't working.)
@@ -1377,6 +1378,10 @@ func refresh_ground(layout_changed: bool = true) -> void:
 				# built: the hover text says what's missing.)
 				var deal_k: int = sim._deal_at.get(i, -1)
 				if deal_k >= 0 and not sim.building_working(i) and not sim.deal_building(deal_k) and not sim.deal_repairing(deal_k):
+					warn.g = 1.0
+			elif sim.is_big(t):
+				# (One road for the whole building: only warn if it isn't working.)
+				if not sim.building_working(i):
 					warn.g = 1.0
 			elif sim.is_building(t):
 				if not sim.makes_power(t) and not sim.needs_nothing(t):
@@ -1504,7 +1509,11 @@ func refresh_buildings() -> void:
 		var walls_before := wall_list.size()
 		var roofs_before := roof_list.size()
 		_current_owner = i
-		if t == Tile.POWER_PLANT:
+		if sim.blocks[i] >= 0:
+			if sim.blocks[i] == i:
+				_plan_block(i, t, wall_list, roof_list, chimney_list)
+			# (a block's other tiles are drawn with it)
+		elif t == Tile.POWER_PLANT:
 			_plan_plant(i, wall_list, chimney_list)
 		elif t == Tile.ROAD and water[i] == 1:
 			_plan_bridge(i, wall_list, roof_list)
@@ -1696,7 +1705,7 @@ func _plan_lots() -> void:
 					kind = LOT_WOODS
 				Tile.AIRPORT:
 					kind = LOT_AIRPORT
-					detail = sim.airport_role[i] if i < sim.airport_role.size() else 4
+					detail = _airport_ground(i)
 				Tile.FIRE, Tile.FIRE_SMALL, Tile.POWER_PLANT, Tile.GAS, Tile.NUCLEAR, Tile.WATER_PUMP, Tile.WATER_TOWER, \
 						Tile.LANDFILL, Tile.RECYCLING, Tile.INCINERATOR, Tile.BUS_DEPOT, Tile.HARBOUR, Tile.DATA_CENTRE, \
 						Tile.GIGAFACTORY:
@@ -1715,6 +1724,9 @@ func _plan_lots() -> void:
 					var dk: int = sim._deal_at.get(i, -1)
 					kind = LOT_YARD if dk >= 0 and sim.deal_building(dk) else LOT_PARK
 					detail = PARK_LAWN
+		if sim.blocks[i] >= 0:
+			kind = _block_lot(t)
+			detail = 8 if kind == LOT_PLAZA else 0
 		_lot_kind[i] = kind
 		_lot_detail[i] = detail
 	# Parks: each tile picks a layout, knowing which of its sides join more park.
@@ -4197,7 +4209,8 @@ func _plan_skyscraper(i: int, lv: int, front: Vector2i, depth: float, value: flo
 	#            glass, or a white grid; all with balconies.
 	# Footprints vary (slab, square, block, slender, twin towers), towers step in,
 	# and tops differ: plant screens, sloping glass, deco steps, a landmark spire.
-	# Stage 7 is 20-26 storeys; stage 8 a 32-42 storey landmark.
+	# Stage 7 is 20-26 storeys; stage 8 a 32-42 storey landmark; stage 9 a 56-76
+	# storey supertall on a broader base, stepping in three times to a spire.
 	var classical_podium := rng.randf() < 0.4
 	var podium := _place(i, front, 0.0, 3.0, 46.0, 24.0)
 	var podium_h := 12.6
@@ -4255,14 +4268,22 @@ func _plan_skyscraper(i: int, lv: int, front: Vector2i, depth: float, value: flo
 	var glass := floor_model == "glass_floor"
 	var floor_h := 3.6 if offices else 3.2
 	var storeys := rng.randi_range(20, 26) if lv == 7 else rng.randi_range(32, 42)
+	if lv >= 9:
+		storeys = storeys * 2 - 8
 
 	# Footprint and massing. Tiers: [width, depth, share of the storeys, offset along the street].
 	var shape := rng.randi_range(0, 4)
 	var dims: Array = [[26.0, 19.0], [32.0, 15.0], [22.0, 21.0], [19.0, 17.0], [16.0, 16.0]][shape]
 	var tw0: float = dims[0]
 	var td0: float = dims[1]
+	if lv >= 9:
+		tw0 = clampf(tw0, 26.0, 30.0)
+		td0 = maxf(td0, 22.0)
 	var tiers: Array = [[tw0, td0, 1.0, 0.0]]
-	if deco:
+	if lv >= 9:
+		tiers = [[tw0, td0, 0.4, 0.0], [tw0 * 0.84, td0 * 0.86, 0.28, 0.0], [tw0 * 0.66, td0 * 0.7, 0.2, 0.0],
+			[tw0 * 0.48, td0 * 0.54, 0.12, 0.0]]
+	elif deco:
 		tiers = [[tw0, td0, 0.55, 0.0], [tw0 * 0.82, td0 * 0.84, 0.28, 0.0], [tw0 * 0.64, td0 * 0.68, 0.17, 0.0]]
 	elif lv >= 8:
 		tiers = [[tw0, td0, 0.58, 0.0], [tw0 * 0.8, td0 * 0.82, 0.27, 0.0], [tw0 * 0.6, td0 * 0.66, 0.15, 0.0]]
@@ -4275,6 +4296,8 @@ func _plan_skyscraper(i: int, lv: int, front: Vector2i, depth: float, value: flo
 	var crown := "crown_plant"
 	if deco:
 		crown = "crown_deco"
+	elif glass and lv >= 9:
+		crown = "crown_spire"
 	elif glass and lv >= 8:
 		crown = "crown_spire" if rng.randf() < 0.6 else "crown_slope"
 	elif glass and rng.randf() < 0.4:
@@ -5830,15 +5853,371 @@ func _plan_landmark(i: int, t: int, front: Vector2i, wall_list: Array, roof_list
 		_add_block(spot, dims.x * 0.6, dims.y * 0.6, dims.z, look[1], STYLE_CLASSICAL, 0.0, SLATE, wall_list, roof_list)
 
 
-# Airport roles, as simulation.gd AirportRole (the runway, taxiway, apron and grass are
-# painted by the shader; only what stands up is drawn here).
+# Airport roles, as simulation.gd AirportRole (the ground is painted by the shader,
+# see _airport_ground; only what stands up is drawn here).
+const AIRPORT_RUNWAY := 1
+const AIRPORT_TAXIWAY := 2
 const AIRPORT_APRON := 3
+const AIRPORT_GRASS := 4
 const AIRPORT_TERMINAL := 5
 const AIRPORT_TOWER := 6
 const AIRPORT_HANGAR := 7
+const AIRPORT_GATE := 8
+const AIRPORT_CAR_PARK := 9
+const AIRPORT_GARAGE := 10
+const AIRPORT_CARGO := 11
+const AIRPORT_FUEL := 12
+const AIRPORT_ROLE_MASK := 15      # as simulation.gd (game3d.gd checks they match)
+const AIRPORT_NS := 16
+const AIRPORT_END := 32
 const TAIL_COLOURS := [Color(0.10, 0.25, 0.55), Color(0.75, 0.10, 0.10), Color(0.95, 0.60, 0.05),
 	Color(0.05, 0.45, 0.40), Color(0.35, 0.15, 0.50), Color(0.15, 0.15, 0.18)]
+const FREIGHT_TAILS := [Color(0.42, 0.24, 0.12), Color(0.40, 0.12, 0.45), Color(0.85, 0.50, 0.05)]
 const TOWER_GLASS := Color(0.10, 0.17, 0.22)
+const GARAGE_CONCRETE := Color(0.74, 0.73, 0.70)
+const GARAGE_SHADOW := Color(0.09, 0.09, 0.10)
+const GARAGE_STAIRS := Color(0.86, 0.47, 0.15)
+const CARGO_CLADDING := Color(0.72, 0.76, 0.80)
+const ULD_GREY := Color(0.64, 0.66, 0.68)
+const TAXI_YELLOW := Color(0.95, 0.78, 0.12)
+const AIRPORT_BUS := Color(0.20, 0.40, 0.70)
+const AIRPORT_STOREY := 3.2        # multi-storey car park decks
+const AIRPORT_DECKS := 4
+
+
+func _airport_ground(i: int) -> int:
+	# The ground lots.gdshaderinc airport() paints: 1 runway, 2 taxiway, 3 stands,
+	# 4 grass, 5 surface car park, 6 multi-storey car park and the forecourt road,
+	# 7 plain concrete; +8 if the runway runs north-south; +16 at a runway's ends,
+	# on the taxiway beside the stands, on an open apron (a lane line, not a
+	# stand), or (5, 6) when the airside is the +x / +z way.
+	if i >= sim.airport_role.size():
+		return 4
+	var raw: int = sim.airport_role[i]
+	var role: int = raw & AIRPORT_ROLE_MASK
+	var ns := 8 if (raw & AIRPORT_NS) != 0 else 0
+	var flag := 16 if (raw & AIRPORT_END) != 0 else 0
+	match role:
+		AIRPORT_RUNWAY:
+			return 1 + ns + flag
+		AIRPORT_TAXIWAY:
+			return 2 + ns + flag
+		AIRPORT_GATE:
+			return 3 + ns
+		AIRPORT_APRON:
+			return 3 + ns + 16
+		AIRPORT_CAR_PARK, AIRPORT_GARAGE:
+			var side := _airside(i)
+			return (5 if role == AIRPORT_CAR_PARK else 6) + ns + (16 if side.x + side.y > 0 else 0)
+		AIRPORT_TERMINAL, AIRPORT_TOWER, AIRPORT_HANGAR, AIRPORT_CARGO, AIRPORT_FUEL:
+			return 7 + ns
+	return 4 + ns
+
+
+# ------------------------------------------------------------ blocks
+# One building on a square of plots (sim.blocks): four tower plots merged into
+# one (2 x 2), or a big building placed whole (convention centre, mall, arena,
+# arcology). Drawn once, from the block's top-left tile (its anchor), facing
+# the side with most street beside it.
+
+const MALL_STONE := Color(0.86, 0.82, 0.74)
+const MALL_ANCHORS := [Color(0.72, 0.36, 0.30), Color(0.30, 0.42, 0.56), Color(0.80, 0.70, 0.52)]
+const HALL_WHITE := Color(0.90, 0.90, 0.88)
+const ARENA_BOWL := Color(0.86, 0.86, 0.84)
+const ARENA_GLASS := Color(0.30, 0.40, 0.48)
+const ROOF_METAL := Color(0.62, 0.64, 0.66)
+const FLAG_COLOURS := [Color(0.80, 0.18, 0.16), Color(0.16, 0.34, 0.66), Color(0.95, 0.80, 0.25), Color(0.20, 0.55, 0.35)]
+
+
+func _block_lot(t: int) -> int:
+	# The ground under a block (see _plan_lots).
+	if t == Tile.SHOPPING_MALL:
+		return LOT_CAR_PARK
+	if t == Tile.CONVENTION_CENTRE or t == Tile.ARENA:
+		return LOT_CIVIC
+	return LOT_PLAZA
+
+
+func _block_frame(a: int) -> Dictionary:
+	# The block's middle, size and front (the side with most street along it).
+	var n: int = sim.footprint(sim.tiles[a])
+	var x0 := a % map_w
+	var y0 := a / map_w
+	var best := Vector2i(0, 1)
+	var most := -1
+	for d: Vector2i in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+		var roads := 0
+		for k in n:
+			var p := Vector2i(x0 + (n if d.x > 0 else -1 if d.x < 0 else k), y0 + (n if d.y > 0 else -1 if d.y < 0 else k))
+			if _is_road(p) and _road_kind(p) != Settings.MOTORWAY:
+				roads += 1
+		if roads > most:
+			most = roads
+			best = d
+	var c0 := tile_centre(Vector2i(x0, y0))
+	var mid := c0 + Vector2(cell, cell) * (n - 1) * 0.5
+	return {"mid": mid, "size": cell * n, "front": best}
+
+
+func _block_point(f: Dictionary, along: float, back: float) -> Vector2:
+	# A point on the block: `along` metres to the side of its middle, `back` metres from its front.
+	var fwd := Vector2(f["front"])
+	var front_edge: Vector2 = f["mid"] + fwd * (float(f["size"]) * 0.5)
+	return front_edge + Vector2(-fwd.y, fwd.x) * along - fwd * back
+
+
+func _block_spot(f: Dictionary, along: float, back: float, w: float, d: float) -> Dictionary:
+	# Like _place, for a block.
+	var fwd := Vector2(f["front"])
+	var away := -fwd
+	var across := Vector2(away.y, -away.x)
+	var mid := _block_point(f, along, back + d * 0.5)
+	var base := INF
+	var top := -INF
+	for sx: float in [-0.5, 0.5]:
+		for sz: float in [-0.5, 0.5]:
+			var q: Vector2 = mid + across * (w * sx) + away * (d * sz)
+			var corner := height_at(q.x, q.y)
+			base = minf(base, corner)
+			top = maxf(top, corner)
+	base = maxf(base, 0.3) - 0.3
+	return {"pos": Vector3(mid.x, base, mid.y), "x": Vector3(away.y, 0.0, -away.x), "z": Vector3(away.x, 0.0, away.y),
+		"rise": maxf(top, 0.3) - 0.3 - base, "ground": maxf(height_at(mid.x, mid.y), 0.0)}
+
+
+func _block_slab(f: Dictionary, along: float, back: float, w: float, d: float, colour: Color) -> void:
+	var spot := _block_spot(f, along, back, w, d)
+	var b3 := Basis(spot["x"] * w, Vector3.UP * (float(spot["rise"]) + 0.45), spot["z"] * d)
+	_paving_items.append([Transform3D(b3, spot["pos"]), Color(colour, _surface_of(colour))])
+
+
+func _block_box(f: Dictionary, along: float, back: float, up: float, size: Vector3, colour: Color) -> void:
+	# A plain box (props: flat colour), its base `up` metres above the ground.
+	var spot := _block_spot(f, along, back, size.x, size.z)
+	var at: Vector3 = spot["pos"]
+	_box_item(_prop_items, at + Vector3.UP * (up + float(spot["rise"])), spot["x"], spot["z"], size, colour)
+
+
+func _block_tree(f: Dictionary, along: float, back: float, tall: float, kind: int) -> void:
+	_extra_trees.append([_block_point(f, along, back), tall, kind])
+
+
+func _block_cars(f: Dictionary, along: float, back: float, w: float, rows: int, up: float,
+		rng: RandomNumberGenerator, chance: float = 0.7) -> void:
+	# Rows of parked cars (on the ground or a deck `up` metres high), noses alternating.
+	var spot := _block_spot(f, 0.0, 0.0, 1.0, 1.0)
+	var z_axis: Vector3 = spot["z"]
+	for r in rows:
+		for k in int(w / 2.8):
+			if rng.randf() > chance:
+				continue
+			var p := _block_point(f, along - w * 0.5 + 1.4 + k * 2.8, back + r * 8.0 + 2.4)
+			var y := maxf(height_at(p.x, p.y), 0.0) + up
+			_airport_car(Vector3(p.x, y, p.y), z_axis if r % 2 == 0 else -z_axis,
+				CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+
+
+func _plan_block(a: int, t: int, wall_list: Array, roof_list: Array, chimney_list: Array) -> void:
+	var f := _block_frame(a)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = a * 7919 + t
+	match t:
+		Tile.OFFICES:
+			_plan_merged_offices(f, sim.block_stage(a), rng, wall_list, chimney_list, roof_list)
+		Tile.HOMES:
+			_plan_merged_homes(f, sim.block_stage(a), rng, wall_list, chimney_list, roof_list)
+		Tile.SHOPS:
+			_plan_merged_shops(f, sim.block_stage(a), rng, wall_list, chimney_list, roof_list)
+		Tile.CONVENTION_CENTRE:
+			_plan_convention_centre(f, rng, wall_list, roof_list)
+		Tile.ARENA:
+			_plan_arena(f, rng, chimney_list)
+		Tile.SHOPPING_MALL:
+			_plan_mall(f, rng, wall_list, roof_list)
+		Tile.ARCOLOGY:
+			_plan_arcology(f, rng, wall_list, roof_list, chimney_list)
+
+
+func _merged_storeys(s: int, rng: RandomNumberGenerator) -> int:
+	# A merged tower is taller than its plots' towers were.
+	match s:
+		6:
+			return rng.randi_range(22, 28)
+		7:
+			return rng.randi_range(32, 38)
+		8:
+			return rng.randi_range(46, 54)
+	return rng.randi_range(66, 80)
+
+
+func _plan_merged_offices(f: Dictionary, s: int, rng: RandomNumberGenerator, wall_list: Array,
+		chimney_list: Array, roof_list: Array) -> void:
+	# A headquarters: a glass podium across the block, a plaza in front and one big tower.
+	var colour := _pick(rng, GLASS_TINTS)
+	var accent := colour.darkened(0.35) if rng.randf() < 0.5 else _pick(rng, SPANDRELS)
+	_block_slab(f, 0.0, 0.0, 98.0, 98.0, PAVEMENT)
+	var podium := _block_spot(f, 0.0, 22.0, 90.0, 70.0)
+	_add_block(podium, 90.0, 70.0, 16.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	_block_box(f, 0.0, 19.0, 6.0, Vector3(40.0, 0.6, 4.0), TRIM)                  # canopy over the doors
+	for along: float in [-38.0, -22.0, 22.0, 38.0]:
+		_block_tree(f, along, 9.0, rng.randf_range(8.0, 11.0), TreeKind.BROADLEAF)
+	var storeys := _merged_storeys(s, rng)
+	var tw := 44.0 if s < 9 else 48.0
+	var td := 36.0 if s < 9 else 40.0
+	var tiers: Array = [[tw, td, 0.5, 0.0], [tw * 0.84, td * 0.86, 0.28, 0.0], [tw * 0.66, td * 0.7, 0.22, 0.0]]
+	if s >= 9:
+		tiers = [[tw, td, 0.38, 0.0], [tw * 0.84, td * 0.86, 0.28, 0.0], [tw * 0.66, td * 0.7, 0.2, 0.0],
+			[tw * 0.46, td * 0.52, 0.14, 0.0]]
+	var base := _block_spot(f, rng.randf_range(-8.0, 8.0), 28.0, tw, td)
+	var at: Vector3 = base["pos"]
+	at.y += 16.0
+	_stack_tower(at, base["x"], base["z"], tiers, storeys, 3.6, "glass_floor",
+		"crown_spire" if s >= 8 else "crown_slope", colour, accent, STYLE_GLASS, false, wall_list, chimney_list, true)
+
+
+func _plan_merged_homes(f: Dictionary, s: int, rng: RandomNumberGenerator, wall_list: Array,
+		chimney_list: Array, roof_list: Array) -> void:
+	# A perimeter block of flats round a garden court, with a tower at one corner.
+	var colour: Color = TOWER_RENDER[rng.randi_range(0, TOWER_RENDER.size() - 1)]
+	var accent: Color = TOWER_PANELS[rng.randi_range(0, TOWER_PANELS.size() - 1)]
+	var wing_h := 3.2 * (8 + mini(s - 6, 3) * 2) + 0.6
+	_block_slab(f, 0.0, 0.0, 98.0, 4.0, PAVEMENT)
+	_block_slab(f, 0.0, 22.0, 60.0, 54.0, LAWN)                               # the court
+	for spot: Array in [[0.0, 4.0, 92.0, 18.0], [0.0, 76.0, 92.0, 18.0], [-37.0, 22.0, 18.0, 54.0],
+			[37.0, 22.0, 18.0, 54.0]]:
+		var wing := _block_spot(f, spot[0], spot[1], spot[2], spot[3])
+		_add_block(wing, spot[2], spot[3], wing_h, colour, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+	for k in 6:
+		_block_tree(f, rng.randf_range(-24.0, 24.0), rng.randf_range(28.0, 70.0), rng.randf_range(7.0, 11.0),
+			TreeKind.PALM if k % 3 == 0 else TreeKind.BROADLEAF)
+	_block_box(f, 0.0, 44.0, 0.0, Vector3(14.0, 0.5, 7.0), Color(0.36, 0.62, 0.74))   # a pool
+	if s >= 7:
+		var side := -1.0 if rng.randf() < 0.5 else 1.0
+		var tower := _block_spot(f, side * 30.0, 4.0, 30.0, 24.0)
+		var at: Vector3 = tower["pos"]
+		at.y += wing_h
+		var storeys := _merged_storeys(s, rng) - 8
+		var tiers: Array = [[30.0, 24.0, 0.7, 0.0], [24.0, 20.0, 0.3, 0.0]]
+		_stack_tower(at, tower["x"], tower["z"], tiers, storeys, 3.2, "tower_band", "modern_top", colour, accent,
+			STYLE_MODERN, true, wall_list, chimney_list, s >= 8)
+
+
+func _plan_merged_shops(f: Dictionary, s: int, rng: RandomNumberGenerator, wall_list: Array,
+		chimney_list: Array, roof_list: Array) -> void:
+	# A town-centre shopping centre with parking on its roof, and a hotel tower above.
+	_block_slab(f, 0.0, 0.0, 98.0, 6.0, PAVEMENT)
+	var centre := _block_spot(f, 0.0, 6.0, 92.0, 88.0)
+	_add_block(centre, 92.0, 88.0, 14.0, MALL_STONE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+	var fascia: Color = MALL_ANCHORS[rng.randi_range(0, MALL_ANCHORS.size() - 1)]
+	_block_box(f, 0.0, 5.0, 9.0, Vector3(70.0, 3.0, 1.2), fascia)
+	_block_box(f, 0.0, 4.0, 5.0, Vector3(30.0, 0.5, 4.0), TRIM)                   # canopy over the doors
+	_block_box(f, 0.0, 10.0, 14.0, Vector3(88.0, 0.3, 80.0), CAR_PARK)            # the roof car park
+	_block_cars(f, -14.0, 16.0, 56.0, 8, 14.6, rng, 0.55)
+	if s >= 7:
+		var colour := _pick(rng, GLASS_TINTS)
+		var tower := _block_spot(f, 28.0, 46.0, 30.0, 22.0)
+		var at: Vector3 = tower["pos"]
+		at.y += 14.0
+		var tiers: Array = [[30.0, 22.0, 0.75, 0.0], [24.0, 18.0, 0.25, 0.0]]
+		_stack_tower(at, tower["x"], tower["z"], tiers, _merged_storeys(s, rng) - 6, 3.4, "glass_floor",
+			"crown_slope", colour, colour.darkened(0.35), STYLE_GLASS, false, wall_list, chimney_list, s >= 8)
+
+
+func _plan_convention_centre(f: Dictionary, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array) -> void:
+	# A long exhibition hall under a stepped white roof, a tall glass lobby in front, flags.
+	_block_slab(f, 0.0, 0.0, 98.0, 20.0, PAVEMENT)
+	var hall := _block_spot(f, 0.0, 34.0, 92.0, 60.0)
+	_add_block(hall, 92.0, 60.0, 18.0, HALL_WHITE, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+	for k in 4:                                    # the roof: white shells, one behind another, stepping up
+		_block_box(f, 0.0, 36.0 + k * 14.0, 18.0, Vector3(94.0, 3.0 + k * 1.6, 13.0), HALL_WHITE.lightened(0.05))
+		_block_box(f, 0.0, 49.0 + k * 14.0, 18.0, Vector3(92.0, 3.0 + k * 1.6, 0.8), GLASS_FRAME)
+	var lobby := _block_spot(f, 0.0, 16.0, 70.0, 18.0)
+	_add_block(lobby, 70.0, 18.0, 22.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	_block_box(f, 0.0, 12.0, 22.0, Vector3(80.0, 1.2, 26.0), HALL_WHITE)            # a thin roof over the lobby
+	for k in 8:
+		var along := -35.0 + k * 10.0
+		_block_box(f, along, 4.0, 0.0, Vector3(0.25, 12.0, 0.25), LAMP_GREY)       # flag poles
+		_block_box(f, along + 0.9, 4.0, 9.0, Vector3(1.6, 2.6, 0.08), FLAG_COLOURS[k % FLAG_COLOURS.size()])
+	for along: float in [-44.0, 44.0]:
+		_block_tree(f, along, 10.0, rng.randf_range(8.0, 11.0), TreeKind.PALM)
+
+
+func _plan_arena(f: Dictionary, rng: RandomNumberGenerator, chimney_list: Array) -> void:
+	# An indoor arena: a glass ring, a white bowl, a metal roof; a plaza and coach park.
+	_block_slab(f, 0.0, 0.0, 98.0, 98.0, PAVEMENT)
+	var spot := _block_spot(f, 0.0, 49.0, 1.0, 1.0)
+	var at: Vector3 = spot["pos"]
+	at.y = maxf(float(spot["ground"]), at.y)
+	_cylinder(chimney_list, at, 40.0, 8.0, ARENA_GLASS)
+	_cylinder(chimney_list, at + Vector3.UP * 8.0, 44.0, 12.0, ARENA_BOWL)
+	_cylinder(chimney_list, at + Vector3.UP * 20.0, 42.0, 1.2, ARENA_GLASS.darkened(0.3))
+	_cylinder(chimney_list, at + Vector3.UP * 21.2, 38.0, 3.5, ROOF_METAL)
+	_cylinder(chimney_list, at + Vector3.UP * 24.7, 26.0, 2.5, ROOF_METAL.lightened(0.1))
+	_cylinder(chimney_list, at + Vector3.UP * 27.2, 12.0, 1.5, ROOF_METAL.lightened(0.2))
+	for k in 6:
+		var along := -40.0 + k * 16.0
+		_block_box(f, along, 2.0, 0.0, Vector3(0.3, 7.0, 0.3), LAMP_GREY)
+	for along: float in [-46.0, 46.0]:
+		_block_tree(f, along, 6.0, rng.randf_range(7.0, 10.0), TreeKind.PALM)
+
+
+func _plan_mall(f: Dictionary, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array) -> void:
+	# A covered mall: a long glass-roofed arcade between two anchor stores, car
+	# parks in front and behind, and a tall sign by the road.
+	var a1: Color = MALL_ANCHORS[rng.randi_range(0, MALL_ANCHORS.size() - 1)]
+	var a2: Color = MALL_ANCHORS[(MALL_ANCHORS.find(a1) + 1) % MALL_ANCHORS.size()]
+	var arcade := _block_spot(f, 0.0, 50.0, 84.0, 44.0)
+	_add_block(arcade, 84.0, 44.0, 12.0, MALL_STONE, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+	_block_box(f, 0.0, 62.0, 12.0, Vector3(70.0, 4.0, 14.0), ARENA_GLASS)          # glass roof down the middle
+	_block_box(f, 0.0, 58.0, 12.0, Vector3(16.0, 7.0, 16.0), ARENA_GLASS.lightened(0.1))  # the dome over the court
+	for side: float in [-1.0, 1.0]:
+		var store := _block_spot(f, side * 56.0, 40.0, 30.0, 66.0)
+		_add_block(store, 30.0, 66.0, 15.0, a1 if side < 0.0 else a2, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+		_block_box(f, side * 56.0, 39.0, 9.0, Vector3(24.0, 4.0, 1.0), TRIM)      # its sign band
+	var entrance := _block_spot(f, 0.0, 44.0, 22.0, 8.0)
+	_add_block(entrance, 22.0, 8.0, 14.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	_block_slab(f, 0.0, 2.0, 146.0, 36.0, CAR_PARK)
+	_block_cars(f, 0.0, 4.0, 140.0, 4, 0.15, rng, 0.6)
+	_block_slab(f, 0.0, 112.0, 146.0, 36.0, CAR_PARK)
+	_block_cars(f, 0.0, 114.0, 140.0, 4, 0.15, rng, 0.45)
+	_block_box(f, -66.0, 1.0, 0.0, Vector3(1.2, 18.0, 1.2), LAMP_GREY)            # the sign by the road
+	_block_box(f, -66.0, 1.0, 12.0, Vector3(7.0, 5.0, 0.8), a1)
+	for k in 8:
+		_block_tree(f, -63.0 + k * 18.0, 39.0, rng.randf_range(6.0, 9.0), TreeKind.PALM if k % 2 == 0 else TreeKind.BROADLEAF)
+
+
+func _plan_arcology(f: Dictionary, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array,
+		chimney_list: Array) -> void:
+	# A city in one building: terraces stepping up, planted on every step, and a
+	# glass tower with a spire rising from the top.
+	_block_slab(f, 0.0, 0.0, 148.0, 148.0, PAVEMENT)
+	var up := 0.0
+	var tiers := [[136.0, 26.0], [108.0, 28.0], [82.0, 30.0], [58.0, 32.0]]
+	for k in tiers.size():
+		var size: float = tiers[k][0]
+		var h: float = tiers[k][1]
+		var spot := _raised(_block_spot(f, 0.0, 74.0 - size * 0.5, size, size), up)
+		_add_block(spot, size, size, h, CONCRETE.lightened(0.1) if k % 2 == 0 else Color(0.80, 0.78, 0.72),
+			STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+		if k < tiers.size() - 1:
+			# Gardens round the step to the next terrace.
+			var next: float = tiers[k + 1][0]
+			var ring := (size - next) * 0.5 - 1.0
+			for side: float in [-1.0, 1.0]:
+				_block_box(f, side * (size * 0.5 - ring * 0.5 - 0.5), 74.0 - size * 0.5 + 0.5, up + h,
+					Vector3(ring, 1.4, size - 1.0), HEDGE_GREEN.lightened(0.15))
+				_block_box(f, 0.0, 74.0 + side * (size * 0.5 - ring * 0.5 - 0.5) - ring * 0.5, up + h,
+					Vector3(size - 1.0, 1.4, ring), HEDGE_GREEN.lightened(0.15))
+		up += h
+	var tower := _block_spot(f, 0.0, 74.0 - 18.0, 36.0, 36.0)
+	var at: Vector3 = tower["pos"]
+	at.y += up
+	var glass := _pick(rng, GLASS_TINTS)
+	_stack_tower(at, tower["x"], tower["z"], [[36.0, 36.0, 0.6, 0.0], [28.0, 28.0, 0.4, 0.0]], 36, 3.6,
+		"glass_floor", "crown_spire", glass, glass.darkened(0.35), STYLE_GLASS, false, wall_list, chimney_list, true)
+	for k in 10:
+		var ang := k * TAU / 10.0
+		_block_tree(f, cos(ang) * 72.0, 74.0 + sin(ang) * 72.0, rng.randf_range(7.0, 10.0), TreeKind.BROADLEAF)
 
 
 func _airport_spot(i: int, airside: Vector2i, along: float, back: float, w: float, d: float) -> Dictionary:
@@ -5860,7 +6239,7 @@ func _airport_spot(i: int, airside: Vector2i, along: float, back: float, w: floa
 
 func _airside(i: int) -> Vector2i:
 	# Which way the runway lies from this airport tile (across the runway's line).
-	var vertical: bool = (sim.airport_role[i] & 8) != 0
+	var vertical: bool = (sim.airport_role[i] & AIRPORT_NS) != 0
 	var x := i % map_w
 	var y := i / map_w
 	for n in range(1, 40):
@@ -5869,9 +6248,18 @@ func _airside(i: int) -> Vector2i:
 			if p.x < 0 or p.y < 0 or p.x >= map_w or p.y >= map_h:
 				continue
 			var k := p.y * map_w + p.x
-			if sim.tiles[k] == Tile.AIRPORT and sim.airport_role_at(k) == 1:
+			if sim.tiles[k] == Tile.AIRPORT and sim.airport_role_at(k) == AIRPORT_RUNWAY:
 				return Vector2i(way, 0) if vertical else Vector2i(0, way)
 	return Vector2i(0, 1)
+
+
+func _airport_role_off(i: int, offset: Vector2i) -> int:
+	# The airport role of the tile `offset` tiles away (0 if it isn't airport).
+	var p := Vector2i(i % map_w + offset.x, i / map_w + offset.y)
+	if p.x < 0 or p.y < 0 or p.x >= map_w or p.y >= map_h:
+		return 0
+	var k := p.y * map_w + p.x
+	return sim.airport_role_at(k) if sim.tiles[k] == Tile.AIRPORT else 0
 
 
 func _plan_airport(i: int, rng: RandomNumberGenerator, wall_list: Array, roof_list: Array,
@@ -5879,77 +6267,272 @@ func _plan_airport(i: int, rng: RandomNumberGenerator, wall_list: Array, roof_li
 	if i >= sim.airport_role.size():
 		return
 	var role: int = sim.airport_role_at(i)
-	if role < AIRPORT_APRON or role == 4:
+	if role < AIRPORT_APRON or role == AIRPORT_GRASS:
 		return
 	var airside := _airside(i)
 	match role:
+		AIRPORT_GATE:
+			_plan_gate(i, airside, rng)
 		AIRPORT_APRON:
-			# An airliner on its stand, nose in towards the terminal.
-			if rng.randf() < 0.75:
-				_airliner(_airport_spot(i, airside, rng.randf_range(-3.0, 3.0), 7.0, 30.0, 34.0),
-					TAIL_COLOURS[rng.randi_range(0, TAIL_COLOURS.size() - 1)])
-			_prop_items.append([Transform3D(Basis.from_scale(Vector3(2.2, 2.0, 5.0)),
-				_airport_spot(i, airside, 19.0, 4.0, 2.2, 5.0)["pos"]), AMBULANCE_YELLOW])     # a tug
+			_plan_apron(i, airside, rng)
 		AIRPORT_TERMINAL:
-			# A long glass hall under a white roof, a pier out to the stands with two
-			# air bridges, and a drop-off canopy on the landside.
-			var hall := _airport_spot(i, airside, 0.0, 5.0, 50.0, 24.0)
-			_add_block(hall, 50.0, 24.0, 11.0, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
-			var hall_pos: Vector3 = hall["pos"]
-			_box_item(_prop_items, hall_pos + Vector3.UP * 11.0, hall["x"], hall["z"], Vector3(50.0, 0.9, 28.0), MODERN_WHITE)
-			_box_item(_prop_items, hall_pos + Vector3.UP * 11.9, hall["x"], hall["z"], Vector3(50.0, 1.4, 12.0), MODERN_WHITE)
-			var canopy := _airport_spot(i, airside, 0.0, 0.5, 44.0, 4.5)
-			var canopy_pos: Vector3 = canopy["pos"]
-			_box_item(_prop_items, canopy_pos + Vector3.UP * 4.6, canopy["x"], canopy["z"], Vector3(44.0, 0.4, 5.0), MODERN_WHITE)
-			var pier := _airport_spot(i, airside, 0.0, 29.0, 9.0, 21.0)
-			_add_block(pier, 9.0, 21.0, 7.5, MODERN_WHITE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+			_plan_terminal(i, airside, rng, wall_list, roof_list)
+		AIRPORT_GARAGE:
+			_plan_garage(i, airside, rng)
+		AIRPORT_CAR_PARK:
+			_plan_airport_parking(i, airside, rng)
+		AIRPORT_CARGO:
+			_plan_cargo(i, airside, rng, wall_list, roof_list)
+		AIRPORT_FUEL:
+			# The fuel depot: four round tanks inside a low wall.
+			var yard := _airport_spot(i, airside, 0.0, 3.0, 44.0, 44.0)
+			var yard_pos: Vector3 = yard["pos"]
+			var yx: Vector3 = yard["x"]
+			var yz: Vector3 = yard["z"]
 			for side: float in [-1.0, 1.0]:
-				var bridge := _airport_spot(i, airside, side * 9.5, 40.0, 10.0, 2.6)
-				var bridge_pos: Vector3 = bridge["pos"]
-				_box_item(_prop_items, bridge_pos + Vector3.UP * 3.6, bridge["x"], bridge["z"], Vector3(10.0, 2.6, 2.6), TRIM)
-				_box_item(_prop_items, bridge_pos + bridge["x"] * (side * 4.0), bridge["x"], bridge["z"],
-					Vector3(0.8, 3.6, 0.8), CHARCOAL)
+				_box_item(_prop_items, yard_pos + yx * (side * 22.0), yx, yz, Vector3(0.5, 1.4, 44.0), CONCRETE)
+				_box_item(_prop_items, yard_pos + yz * (side * 22.0), yx, yz, Vector3(44.0, 1.4, 0.5), CONCRETE)
+				for other: float in [-1.0, 1.0]:
+					_cylinder(chimney_list, yard_pos + yx * (side * 11.0) + yz * (other * 11.0), 8.0, 11.0, MODERN_WHITE)
 		AIRPORT_TOWER:
 			# The control tower: a concrete shaft, a glazed cab and its roof, with a
 			# low operations block and the fire crew's shed beside it.
 			var foot: Vector3 = _airport_spot(i, airside, -10.0, 20.0, 8.0, 8.0)["pos"]
-			_cylinder(chimney_list, foot, 3.4, 32.0, CONCRETE)
-			_cylinder(chimney_list, foot + Vector3.UP * 32.0, 6.0, 4.6, TOWER_GLASS)
-			_cylinder(chimney_list, foot + Vector3.UP * 36.6, 6.6, 0.7, MODERN_WHITE)
-			_cylinder(chimney_list, foot + Vector3.UP * 37.3, 0.25, 7.0, CHARCOAL)
-			var ops := _airport_spot(i, airside, 8.0, 6.0, 26.0, 13.0)
-			_add_block(ops, 26.0, 13.0, 7.0, MODERN_WHITE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
-			var crew := _airport_spot(i, airside, 12.0, 30.0, 18.0, 12.0)
-			_add_block(crew, 18.0, 12.0, 6.0, FIRE_RED.darkened(0.15), STYLE_INDUSTRY, 0.0, SLATE, wall_list, roof_list)
-			_prop_items.append([Transform3D(Basis.from_scale(Vector3(2.6, 3.2, 8.5)),
-				_airport_spot(i, airside, 12.0, 43.0, 2.6, 8.5)["pos"]), FIRE_RED])
+			_cylinder(chimney_list, foot, 3.6, 44.0, CONCRETE)
+			_cylinder(chimney_list, foot + Vector3.UP * 44.0, 6.6, 5.0, TOWER_GLASS)
+			_cylinder(chimney_list, foot + Vector3.UP * 49.0, 7.2, 0.8, MODERN_WHITE)
+			_cylinder(chimney_list, foot + Vector3.UP * 49.8, 0.25, 8.0, CHARCOAL)
+			var ops := _airport_spot(i, airside, 8.0, 4.0, 28.0, 16.0)
+			_add_block(ops, 28.0, 16.0, 8.0, MODERN_WHITE, STYLE_MODERN, 0.0, SLATE, wall_list, roof_list)
+			var crew := _airport_spot(i, airside, 12.0, 26.0, 20.0, 14.0)
+			_add_block(crew, 20.0, 14.0, 7.0, FIRE_RED.darkened(0.15), STYLE_INDUSTRY, 0.0, SLATE, wall_list, roof_list)
+			for k in 2:
+				_prop_items.append([Transform3D(Basis.from_scale(Vector3(2.8, 3.4, 9.0)),
+					_airport_spot(i, airside, 6.0 + k * 6.0, 41.0, 2.8, 9.0)["pos"]), FIRE_RED])
 		AIRPORT_HANGAR:
 			# A big hangar with its doors to the airfield.
-			var shed := _turned(_airport_spot(i, airside, 0.0, 6.0, 44.0, 36.0), 2)
-			_add_block(shed, 44.0, 36.0, 14.0, SHED_METAL, STYLE_INDUSTRY, 0.0, SLATE, wall_list, roof_list)
+			var shed := _turned(_airport_spot(i, airside, 0.0, 4.0, 46.0, 40.0), 2)
+			_add_block(shed, 46.0, 40.0, 16.0, SHED_METAL, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
 			var shed_pos: Vector3 = shed["pos"]
-			_box_item(_prop_items, shed_pos + Vector3.UP * 14.0, shed["x"], shed["z"], Vector3(45.0, 1.2, 37.0),
+			_box_item(_prop_items, shed_pos + Vector3.UP * 16.0, shed["x"], shed["z"], Vector3(47.0, 1.4, 41.0),
 				SHED_METAL.darkened(0.25))
-			_front_panel(shed, 36.0, 0.0, 0.0, 36.0, 11.0, SHED_METAL.lightened(0.25), wall_list)
+			_front_panel(shed, 40.0, 0.0, 0.0, 40.0, 13.0, SHED_METAL.lightened(0.25), wall_list)
 
 
-func _airliner(spot: Dictionary, tail: Color) -> void:
-	# A twin-jet airliner out of boxes, about 32 m long: its nose at the spot's
-	# landside end, its tail towards the runway.
+func _plan_gate(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# A stand at the terminal: an airliner nose in (a wide-body now and then), the
+	# air bridge out to its front door, and the ground crew's tug, baggage carts
+	# and fuel lorry.
+	if rng.randf() >= 0.9:
+		return
+	var s: float = 1.5 if rng.randf() < 0.3 else 1.15
+	var nose := 7.0
+	_airliner(i, airside, 0.0, nose, TAIL_COLOURS[rng.randi_range(0, TAIL_COLOURS.size() - 1)], s)
+	# The air bridge, level with the door, from the terminal's face (6 m back into its tile).
+	var floor_y := 2.0 * s + 0.6
+	var reach := nose + 5.0 * s + 6.0
+	var bridge := _airport_spot(i, airside, -(1.8 * s + 1.5), -6.0, 2.6, reach)
+	var bridge_pos: Vector3 = bridge["pos"]
+	var bx: Vector3 = bridge["x"]
+	var bz: Vector3 = bridge["z"]
+	_box_item(_prop_items, bridge_pos + Vector3.UP * floor_y, bx, bz, Vector3(2.6, 2.8, reach), TRIM)
+	_box_item(_prop_items, bridge_pos + bz * (reach * 0.5 - 3.0), bx, bz, Vector3(1.8, floor_y, 1.0), CHARCOAL)
+	_box_item(_prop_items, bridge_pos + bz * (reach * 0.5 - 3.0), bx, bz, Vector3(3.0, 0.9, 1.6), CHARCOAL)
+	# The ground crew, clear of the wing.
+	var crew := _airport_spot(i, airside, 9.0 * s + 6.0, nose + 2.0, 2.0, 2.0)
+	var crew_pos: Vector3 = crew["pos"]
+	var cx: Vector3 = crew["x"]
+	var cz: Vector3 = crew["z"]
+	_box_item(_prop_items, crew_pos, cx, cz, Vector3(1.6, 1.6, 2.6), AMBULANCE_YELLOW)          # tug
+	for k in rng.randi_range(1, 3):
+		_box_item(_prop_items, crew_pos + cz * (3.4 + k * 3.0), cx, cz, Vector3(1.5, 1.4, 2.4), ULD_GREY)
+	if rng.randf() < 0.5:
+		var fuel := _airport_spot(i, airside, -(9.0 * s + 5.0), nose + 14.0 * s, 2.5, 9.0)
+		_box_item(_prop_items, fuel["pos"], fuel["x"], fuel["z"], Vector3(2.5, 2.3, 9.0), MODERN_WHITE)
+
+
+func _plan_apron(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# Open apron: a freighter at the cargo sheds, business jets at the hangars,
+	# fire engines by the tower, and apron buses and tugs on the lane in front of
+	# the gates.
+	var behind := _airport_role_off(i, -airside)
+	if behind == AIRPORT_CARGO:
+		if rng.randf() < 0.6:
+			_airliner(i, airside, 0.0, 4.0, FREIGHT_TAILS[rng.randi_range(0, FREIGHT_TAILS.size() - 1)], 1.3)
+		for k in rng.randi_range(3, 8):
+			var uld := _airport_spot(i, airside, -22.0 + k * 2.2, 1.0, 1.6, 1.6)
+			_box_item(_prop_items, uld["pos"], uld["x"], uld["z"], Vector3(1.6, 1.6, 1.6), ULD_GREY)
+	elif behind == AIRPORT_HANGAR:
+		if rng.randf() < 0.6:
+			_airliner(i, airside, rng.randf_range(-10.0, 10.0), 5.0,
+				TAIL_COLOURS[rng.randi_range(0, TAIL_COLOURS.size() - 1)], 0.55)
+	elif behind == AIRPORT_TOWER:
+		pass
+	elif rng.randf() < 0.5:
+		var bus := _airport_spot(i, airside, rng.randf_range(-15.0, 15.0), 22.0, 12.0, 3.0)
+		_box_item(_prop_items, bus["pos"], bus["z"], bus["x"], Vector3(2.8, 3.2, 12.0), AIRPORT_BUS)
+
+
+func _plan_terminal(i: int, airside: Vector2i, rng: RandomNumberGenerator, wall_list: Array,
+		roof_list: Array) -> void:
+	# One stretch of a long terminal: a glass hall under a white roof that reaches
+	# out over the airside, a drop-off canopy along the landside kerb, plant on the
+	# roof. Neighbouring stretches join into one building; the one in the middle of
+	# the run is the taller main hall with a raised crown.
+	var dir := Vector2i(airside.y, -airside.x)          # the spot's x axis, as tiles
+	var left := 0
+	while left < 30 and _airport_role_off(i, -dir * (left + 1)) == AIRPORT_TERMINAL:
+		left += 1
+	var right := 0
+	while right < 30 and _airport_role_off(i, dir * (right + 1)) == AIRPORT_TERMINAL:
+		right += 1
+	var main: bool = left == right or left == right + 1
+	var h: float = 24.0 if main else 15.0
+	var hall := _airport_spot(i, airside, 0.0, 8.0, 50.2, 36.0)
+	_add_block(hall, 50.2, 36.0, h, GLASS_FRAME, STYLE_GLASS, 0.0, SLATE, wall_list, roof_list)
+	var hx: Vector3 = hall["x"]
+	var hz: Vector3 = hall["z"]
+	var roof := _airport_spot(i, airside, 0.0, 3.0, 50.2, 47.0)      # (4 m over the airside, 5 m over the kerb)
+	var roof_pos: Vector3 = roof["pos"]
+	var hall_pos: Vector3 = hall["pos"]
+	roof_pos.y = hall_pos.y
+	_box_item(_prop_items, roof_pos + Vector3.UP * h, hx, hz, Vector3(50.2, 1.2, 47.0), MODERN_WHITE)
+	var crown: Vector3 = _airport_spot(i, airside, 0.0, 8.0, 50.2, 36.0)["pos"]
+	if main:
+		_box_item(_prop_items, crown + Vector3.UP * (h + 1.2), hx, hz, Vector3(50.2, 2.4, 28.0), MODERN_WHITE)
+		_box_item(_prop_items, crown + Vector3.UP * (h + 3.6), hx, hz, Vector3(50.2, 1.8, 16.0), MODERN_WHITE)
+		_box_item(_prop_items, crown + Vector3.UP * (h + 5.4), hx, hz, Vector3(50.2, 0.3, 5.0), TOWER_GLASS)
+	else:
+		_box_item(_prop_items, crown + Vector3.UP * (h + 1.2), hx, hz, Vector3(50.2, 1.4, 18.0), MODERN_WHITE)
+		_box_item(_prop_items, crown + Vector3.UP * (h + 2.6), hx, hz, Vector3(50.2, 0.3, 4.0), TOWER_GLASS)
+		if rng.randf() < 0.6:
+			var plant := crown + hx * rng.randf_range(-18.0, 18.0) + hz * (rng.randf_range(10.0, 13.0) * (1.0 if rng.randf() < 0.5 else -1.0))
+			_box_item(_prop_items, plant + Vector3.UP * (h + 1.2), hx, hz, Vector3(7.0, 2.2, 4.0), SHED_METAL)
+	# The drop-off canopy on slim columns along the kerb.
+	var kerb := _airport_spot(i, airside, 0.0, 0.5, 50.2, 7.5)
+	var kerb_pos: Vector3 = kerb["pos"]
+	_box_item(_prop_items, kerb_pos + Vector3.UP * 5.5, hx, hz, Vector3(50.2, 0.6, 7.5), MODERN_WHITE)
+	for k in 4:
+		_box_item(_prop_items, kerb_pos + hx * (-18.75 + k * 12.5) - hz * 3.0, hx, hz, Vector3(0.5, 5.5, 0.5), CHARCOAL)
+
+
+func _plan_garage(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# A multi-storey car park: open decks (concrete bands with the dark inside
+	# showing between), orange stair towers at the landside corners, a lift tower
+	# and a covered bridge over the forecourt road to the terminal, cars on the roof
+	# and taxis at the kerb.
+	var spot := _airport_spot(i, airside, 0.0, 3.0, 48.0, 32.0)
+	var pos: Vector3 = spot["pos"]
+	var x: Vector3 = spot["x"]
+	var z: Vector3 = spot["z"]
+	var top := AIRPORT_DECKS * AIRPORT_STOREY
+	_box_item(_prop_items, pos, x, z, Vector3(46.0, top, 30.0), GARAGE_SHADOW)
+	for k in AIRPORT_DECKS + 1:
+		var y: float = k * AIRPORT_STOREY - (0.45 if k > 0 else 0.0)
+		_box_item(_prop_items, pos + Vector3.UP * y, x, z, Vector3(48.0, 1.5 if k > 0 else 1.1, 32.0), GARAGE_CONCRETE)
+	var roof_y := top + 1.05
+	for side: float in [-1.0, 1.0]:
+		_box_item(_prop_items, pos + x * (side * 21.5) - z * 13.5, x, z, Vector3(5.0, roof_y + 3.4, 5.0), GARAGE_STAIRS)
+	_box_item(_prop_items, pos + z * 13.0, x, z, Vector3(6.0, roof_y + 3.4, 6.0), TOWER_GLASS)
+	# Cars on the roof deck, in four rows.
+	for row_z: float in [-11.0, -6.0, 6.0, 11.0]:
+		for k in 16:
+			if rng.randf() < 0.55:
+				_airport_car(pos + x * (-19.5 + k * 2.6) + z * row_z + Vector3.UP * roof_y,
+					z if row_z > 0.0 else -z, CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+	for k in 3:
+		var post := pos + x * (-16.0 + k * 16.0)
+		_street_box(Vector2(post.x, post.z), Vector3(0.2, 5.0, 0.2), LAMP_GREY, roof_y)
+	# Over the forecourt road to the terminal, at the second deck.
+	if _airport_role_off(i, airside) == AIRPORT_TERMINAL:
+		var link := _airport_spot(i, airside, 0.0, 35.0, 4.0, 23.0)
+		var link_pos: Vector3 = link["pos"]
+		link_pos.y = pos.y
+		_box_item(_prop_items, link_pos + Vector3.UP * (2.0 * AIRPORT_STOREY), x, z, Vector3(4.0, 3.2, 23.0), TOWER_GLASS)
+		_box_item(_prop_items, link_pos + Vector3.UP * (3.0 * AIRPORT_STOREY), x, z, Vector3(4.6, 0.4, 23.0), MODERN_WHITE)
+		# Taxis and cars stopped at the terminal's kerb, more on the way.
+		for k in rng.randi_range(3, 6):
+			var at := _airport_spot(i, airside, -22.0 + k * 7.5 + rng.randf_range(-1.0, 1.0), 46.0, 2.0, 2.0)
+			var paint: Color = TAXI_YELLOW if rng.randf() < 0.4 else CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)]
+			var at_pos: Vector3 = at["pos"]
+			_airport_car(Vector3(at_pos.x, float(at["ground"]), at_pos.z), x, paint)
+		for k in rng.randi_range(0, 2):
+			var at := _airport_spot(i, airside, rng.randf_range(-22.0, 22.0), 39.0, 2.0, 2.0)
+			var at_pos: Vector3 = at["pos"]
+			_airport_car(Vector3(at_pos.x, float(at["ground"]), at_pos.z), -x,
+				CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+		if rng.randf() < 0.35:
+			var bus := _airport_spot(i, airside, rng.randf_range(-12.0, 12.0), 44.6, 12.0, 2.8)
+			_box_item(_prop_items, bus["pos"], bus["z"], bus["x"], Vector3(2.6, 3.2, 12.0), MODERN_WHITE)
+
+
+func _plan_airport_parking(i: int, airside: Vector2i, rng: RandomNumberGenerator) -> void:
+	# A surface car park, mostly full. The bays are painted by the shader (lots.gdshaderinc
+	# airport(), ground 5): 2.6 m wide across the tile, in double rows of 5 m bays
+	# every 16 m from the landside edge; lamp posts down the aisles.
+	var centre := tile_centre(Vector2i(i % map_w, i / map_w))
+	var away := Vector2(airside)
+	var across := Vector2(away.y, -away.x)
+	var full: float = rng.randf_range(0.5, 0.85)
+	for row: float in [2.5, 7.5, 18.5, 23.5, 34.5, 39.5]:
+		var nose := Vector3(away.x, 0.0, away.y) * (1.0 if fmod(row, 16.0) < 5.0 else -1.0)
+		for k in 19:
+			if rng.randf() >= full:
+				continue
+			var q := centre + away * (row - cell * 0.5) + across * (-23.4 + k * 2.6)
+			_airport_car(Vector3(q.x, maxf(height_at(q.x, q.y), 0.0), q.y), nose,
+				CAR_PAINT[rng.randi_range(0, CAR_PAINT.size() - 1)])
+	for aisle: float in [13.0, 29.0, 45.0]:
+		for u: float in [-12.5, 12.5]:
+			_lamp(centre + away * (aisle - cell * 0.5) + across * u, across)
+
+
+func _plan_cargo(i: int, airside: Vector2i, rng: RandomNumberGenerator, wall_list: Array,
+		roof_list: Array) -> void:
+	# A cargo shed: a long clad box, lorries backed up to its landside doors.
+	var shed := _airport_spot(i, airside, 0.0, 10.0, 48.0, 36.0)
+	_add_block(shed, 48.0, 36.0, 13.0, CARGO_CLADDING, STYLE_PAINT, 0.0, SLATE, wall_list, roof_list)
+	var shed_pos: Vector3 = shed["pos"]
+	_box_item(_prop_items, shed_pos + Vector3.UP * 13.0, shed["x"], shed["z"], Vector3(48.6, 0.8, 36.6),
+		CARGO_CLADDING.darkened(0.35))
+	for k in 4:
+		if rng.randf() < 0.7:
+			var trailer := _airport_spot(i, airside, -18.0 + k * 12.0, 0.5, 2.5, 9.0)
+			var tpos: Vector3 = trailer["pos"]
+			_box_item(_prop_items, tpos + Vector3.UP * 0.9, trailer["x"], trailer["z"], Vector3(2.5, 3.2, 9.0),
+				LORRY_TRAILERS[rng.randi_range(0, LORRY_TRAILERS.size() - 1)])
+
+
+func _airport_car(at: Vector3, nose: Vector3, paint: Color) -> void:
+	# A parked car standing at a point, its nose the given way (as _parked_car).
+	var facing := Basis.looking_at(nose, Vector3.UP)
+	var base := at + Vector3.UP * 0.15
+	_parked_items.append([
+		Transform3D(facing * Basis.from_scale(Vector3(1.85, 1.1, 4.3)), base + Vector3.UP * 0.75),
+		paint,
+		Transform3D(facing * Basis.from_scale(Vector3(1.65, 0.7, 2.3)), base + Vector3.UP * 1.6 + facing.z * 0.35)])
+
+
+func _airliner(i: int, airside: Vector2i, along: float, nose_back: float, tail: Color, s: float = 1.0) -> void:
+	# A twin-jet airliner out of boxes, about 33 m long at s = 1 (at the gates 1.15,
+	# like an A320, or 1.5 for a wide-body; a business jet 0.55): its nose `nose_back` metres from the tile's
+	# landside edge, its tail towards the runway.
+	var spot := _airport_spot(i, airside, along, nose_back, 30.0 * s, 34.0 * s)
 	var x_axis: Vector3 = spot["x"]
 	var z_axis: Vector3 = spot["z"]
 	var at: Vector3 = spot["pos"]
 	at.y = float(spot["ground"])
 	var white := Color(0.94, 0.94, 0.93)
-	_box_item(_prop_items, at + Vector3.UP * 2.0, x_axis, z_axis, Vector3(3.6, 3.6, 30.0), white)            # fuselage
-	_box_item(_prop_items, at + Vector3.UP * 2.3 - z_axis * 16.2, x_axis, z_axis, Vector3(2.6, 2.8, 2.6), white)  # nose
-	_box_item(_prop_items, at + Vector3.UP * 2.5 + z_axis * 1.0, x_axis, z_axis, Vector3(30.0, 0.5, 5.0), Color(0.80, 0.81, 0.82))
-	_box_item(_prop_items, at + Vector3.UP * 4.4 + z_axis * 13.2, x_axis, z_axis, Vector3(11.0, 0.4, 3.0), white)
-	_box_item(_prop_items, at + Vector3.UP * 5.6 + z_axis * 12.6, x_axis, z_axis, Vector3(0.5, 5.6, 4.6), tail)   # fin
-	_box_item(_prop_items, at + Vector3.UP * 2.0 + z_axis * 13.0, x_axis, z_axis, Vector3(3.7, 1.2, 4.0), tail)
+	_box_item(_prop_items, at + Vector3.UP * 2.0 * s, x_axis, z_axis, Vector3(3.6, 3.6, 30.0) * s, white)            # fuselage
+	_box_item(_prop_items, at + Vector3.UP * 2.3 * s - z_axis * 16.2 * s, x_axis, z_axis, Vector3(2.6, 2.8, 2.6) * s, white)  # nose
+	_box_item(_prop_items, at + Vector3.UP * 4.2 * s - z_axis * 16.6 * s, x_axis, z_axis, Vector3(2.4, 0.6, 1.8) * s, CHARCOAL)  # windscreen
+	_box_item(_prop_items, at + Vector3.UP * 2.5 * s + z_axis * 1.0 * s, x_axis, z_axis, Vector3(30.0, 0.5, 5.0) * s, Color(0.80, 0.81, 0.82))
+	_box_item(_prop_items, at + Vector3.UP * 4.4 * s + z_axis * 13.2 * s, x_axis, z_axis, Vector3(11.0, 0.4, 3.0) * s, white)
+	_box_item(_prop_items, at + Vector3.UP * 5.6 * s + z_axis * 12.6 * s, x_axis, z_axis, Vector3(0.5, 5.6, 4.6) * s, tail)   # fin
+	_box_item(_prop_items, at + Vector3.UP * 2.0 * s + z_axis * 13.0 * s, x_axis, z_axis, Vector3(3.7, 1.2, 4.0) * s, tail)
 	for side: float in [-1.0, 1.0]:
-		_box_item(_prop_items, at + Vector3.UP * 0.9 + x_axis * (side * 5.2) - z_axis * 1.5, x_axis, z_axis,
-			Vector3(1.9, 1.9, 3.8), Color(0.72, 0.73, 0.75))
+		_box_item(_prop_items, at + Vector3.UP * 0.9 * s + x_axis * (side * 5.2 * s) - z_axis * 1.5 * s, x_axis, z_axis,
+			Vector3(1.9, 1.9, 3.8) * s, Color(0.72, 0.73, 0.75))
 
 
 func _plan_fence(i: int, front: Vector2i, depth: float) -> void:

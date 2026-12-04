@@ -225,6 +225,32 @@ const STARTUP_PAYOUT := 8           # this many times the grant
 const TAKEOVER_CHANCE := 0.04       # a month, empty company halls get an offer from a cloud company (x investor appetite)
 const TAKEOVER_INVESTMENT := 0.5    # ...which invests this share of a new data centre's investment (the halls are there)
 const LETTER_LOG_MAX := 200         # the Records window keeps this many letters (the oldest answered ones go first)
+# --- Residents' reactions (simulation.gd, Residents' reactions; words in residents.gd) ---
+# Build something people mind (or like) near homes, or answer a company's letter,
+# and residents say so: a card with what they say, and a happiness part
+# "decisions" that fades away over REACTION_MONTHS. Effects are in appeal points
+# (3 appeal points = 100% happiness, so 0.06 is 2%).
+const REACTIONS := {
+	# Built near homes (neighbours speak):
+	"industry": -0.03, "coal": -0.06, "gas": -0.03, "nuclear": -0.06, "rubbish": -0.05,
+	"airport": -0.06, "motorway": -0.03, "stadium": -0.02,
+	"data_centre": -0.04, "chip_factory": -0.06, "launch_site": -0.06, "gigafactory": -0.02, "campus": -0.02,
+	"park": 0.02, "school": 0.03, "hospital": 0.03, "police": 0.015, "fire": 0.015, "library": 0.015,
+	"transport": 0.015,
+	# Bulldozed near homes (the effect is worked out from what went):
+	"lost_good": 0.0, "gone_bad": 0.0,
+	# Answers to letters (the whole town speaks):
+	"no_jobs": -0.03, "no_relief": 0.02, "no_shrug": 0.0, "power_yes": -0.03, "power_no": 0.02,
+	"musk_gave_in": -0.04, "musk_stood_firm": 0.03, "takeover": -0.02,
+}
+const REACTION_JOBS_BONUS := 0.03   # a company project's neighbours mind less when people need jobs
+const REACTION_RADIUS := 5          # tiles: who counts as a neighbour
+const REACTION_MIN_PEOPLE := 20     # nobody speaks up unless at least this many live that close...
+const REACTION_FULL_PEOPLE := 300   # ...and the full effect needs this many (fewer: down to a third)
+const REACTION_MONTHS := 12         # a reaction fades away over this many months
+const REACTION_MAX := 0.12          # all reactions together move happiness by at most this (4%)
+const REACTION_COOLDOWN := 6        # months before the same thing near the same place gets another reaction
+const REACTION_LOG_MAX := 60        # the Records window keeps this many
 # Data centres: Amazon, Microsoft or Google write from DC_POP people once a Tech
 # zone has open land for the smallest; you pick a size, then drag out its site
 # in the Tech zone within DC_PLACE_MONTHS. Power and water in the same units as
@@ -378,11 +404,22 @@ const BILLS_EFFECT := 0.4           # appeal lost when data centres take all the
 const BILLS_FROM := 0.6             # bills start rising once the town uses this share of its power
 const CONSERVATION_MAX_STAGE := 3   # tenements (4 storeys) at most
 const CONSERVATION_VALUE := 0.03    # land value for the character of the old town
-const CBD_EXTRA_LEVELS := 2         # high-density plots in a CBD can rise two more stages (skyscrapers)
+const CBD_EXTRA_LEVELS := 3         # high-density plots in a CBD can rise three more stages (skyscrapers)
 const CBD_VALUE := 0.08             # land value added across a CBD
 const CBD_TALL_BOOST := 1.5         # tall buildings grow this much faster in a CBD
-const SKYSCRAPER_POP := 8000        # skyscrapers (stage 7 and up) need a town this big...
-const SKYSCRAPER_TRANSIT := 12      # ...and a working station or bus depot within this many tiles
+# How tall the town can build grows with it: each skyscraper stage needs a town this big
+# (7: 20-26 storeys, 8: 32-42, 9: a 56-76 storey supertall)...
+const HEIGHT_POP := [0, 0, 0, 0, 0, 0, 0, 8000, 25000, 60000]
+const SUPERTALL_CHANCE := 0.15     # supertalls grow this much slower than other towers, so only a few go up
+const TALL_OUTSIDE_CBD_POP := 25000 # ...and in a town this big, high density outside a CBD may rise to stage 7 too
+const SKYSCRAPER_TRANSIT := 12      # skyscrapers need a working station or bus depot within this many tiles
+# Merged blocks: four neighbouring high-density plots of homes, shops or offices, all
+# towers (stage MERGE_STAGE or more), may join into one big building on a 2 x 2 block.
+const MERGE_POP := 15000            # once the town is this big
+const MERGE_STAGE := 6              # every plot at least towers
+const MERGE_BONUS := 1.35           # the block holds this much more than its four plots did
+const MERGE_CHANCE := 0.08          # chance a month for each block that could merge (and the town wants what it adds)
+const ARCOLOGY_FILL := 0.04         # an arcology fills by at most this share a month (as people want to move in)
 
 # --- Other buildings: power, utilities, leisure and transport ---
 # Each one: name, cost (per tile for "area" ones you drag over), monthly upkeep,
@@ -438,6 +475,21 @@ const BUILDINGS := {
 		"value": 0.03, "radius": 6, "bus": 14, "about": "Buses let plots up to 3 tiles from a road grow (within 700 m)"},
 	"station": {"name": "Railway station", "cost": 6000, "upkeep": 120, "uses_power": 4, "unlock": 2000,
 		"value": 0.08, "radius": 6, "visitors": 0.03, "about": "Visitors by train: more demand for shops, higher land value"},
+	# Big buildings: one building on a square of plots ("footprint" tiles a side), placed
+	# with a click and unlocked by the town's size. Effects count once per building.
+	"convention_centre": {"name": "Convention centre", "cost": 30000, "upkeep": 250, "uses_power": 3, "unlock": 25000,
+		"footprint": 2, "only_one": true, "value": 0.06, "radius": 8, "appeal": 0.02, "visitors": 0.03,
+		"about": "A great glass hall for trade fairs (2 x 2 plots): visitors fill the shops and hotels; best in a CBD"},
+	"shopping_mall": {"name": "Shopping mall", "cost": 18000, "upkeep": 60, "uses_power": 2, "unlock": 15000,
+		"footprint": 3, "shop_jobs": 900, "value": 0.03, "radius": 6, "appeal": 0.015,
+		"about": "A big covered mall with car parks (3 x 3 plots): 900 shop jobs under one roof, so fewer shops are needed elsewhere"},
+	"arena": {"name": "Arena", "cost": 24000, "upkeep": 200, "uses_power": 3, "unlock": 20000,
+		"footprint": 2, "only_one": true, "value": 0.03, "radius": 8, "appeal": 0.07, "visitors": 0.015,
+		"about": "An indoor arena for concerts and games (2 x 2 plots): a big boost to happiness"},
+	"arcology": {"name": "Arcology", "cost": 405000, "upkeep": 2500, "uses_power": 12, "unlock": 80000,
+		"footprint": 3, "only_one": true, "residents": 8000, "arcology_jobs": 3000, "value": 0.05, "radius": 6,
+		"appeal": 0.03,
+		"about": "A city in one building (3 x 3 plots): homes for 8,000 and 3,000 jobs, with its own shops and services. Fills up as people want to move in"},
 	"harbour": {"name": "Harbour", "cost": 7000, "upkeep": 120, "uses_power": 4, "unlock": 1000, "near_sea": true,
 		"value": -0.02, "radius": 3, "port_jobs": 80, "about": "Ships bring trade: more demand for industry"},
 	# Landmarks: famous buildings, one of each. They raise land value and appeal
@@ -533,6 +585,9 @@ const BUILDINGS := {
 const AIRPORT_MIN_RUNWAY := 16      # tiles in a straight line (800 m)
 const AIRPORT_MIN_TILES := 40       # in all, so there's room for a terminal and apron
 const AIRPORT_APRON_ROWS := 5       # the runway likes to be this many tiles from the road side (terminal, stands, taxiway)
+const AIRPORT_TERMINAL_MIN := 4     # the terminal is half the runway's length, at least this many tiles...
+const AIRPORT_TERMINAL_MAX := 12    # ...and at most this many (looks only)
+const AIRPORT_CAR_PARK_ROWS := 4    # rows of car parks behind the terminal: one multi-storey, then surface ones (looks only)
 const AIRPORT_VISITORS := 0.03      # extra shop demand, as a share of the population
 const AIRPORT_OFFICE_BOOST := 0.2   # this much more demand for offices
 const AIRPORT_FREIGHT := 120        # extra demand for industry, in jobs
@@ -637,7 +692,8 @@ const NIGHT_WALKERS := 0.12       # share of the daytime people still out at nig
 # --- Density, land value and prices ---
 # Once demand for homes (or shops) is more than the low-rise plots can still take,
 # the most valuable plots build upwards: level 4, 5 and 6 need at least this land value.
-const TALL_VALUE_NEEDED := [0.0, 0.0, 0.0, 0.0, 0.35, 0.5, 0.65, 0.72, 0.8]
+const TALL_VALUE_NEEDED := [0.0, 0.0, 0.0, 0.0, 0.35, 0.5, 0.65, 0.72, 0.8, 0.9]
+const TALL_DEMAND_DISCOUNT := 0.1  # the more the town is short of space, the less land value it needs (up to this much less)
 const TALL_GROWTH_CHANCE := 0.15  # chance per month that a valuable plot builds taller
 const BASE_LAND_VALUE := 0.30     # land value runs from 0 (worst) to 1 (best)
 const SEA_BONUS := 0.30           # right by the sea (fades out over SEA_VIEW_TILES)
@@ -661,10 +717,10 @@ const DENSITY_START := [0, 1, 2]          # stage = level + this
 const DENSITY_MAX_LEVEL := [2, 3, 4]
 const FREE_STAGE := 3                     # up to here, plots grow whenever there's demand
 # How many residents / jobs a plot holds at each stage (0 to 6).
-# Stages 7 and 8 are skyscrapers, only in a CBD district (see below).
-const HOMES_AT_STAGE := [0, 20, 40, 60, 100, 150, 220, 350, 500]
-const SHOP_JOBS_AT_STAGE := [0, 8, 16, 24, 40, 60, 90, 160, 260]
-const OFFICE_JOBS_AT_STAGE := [0, 10, 20, 32, 55, 85, 130, 240, 400]
+# Stages 7-9 are skyscrapers, in a CBD district (stage 7 also outside one in a big town: see below).
+const HOMES_AT_STAGE := [0, 20, 40, 60, 100, 150, 220, 350, 500, 800]
+const SHOP_JOBS_AT_STAGE := [0, 8, 16, 24, 40, 60, 90, 160, 260, 400]
+const OFFICE_JOBS_AT_STAGE := [0, 10, 20, 32, 55, 85, 130, 240, 400, 650]
 const INDUSTRY_JOBS_AT_STAGE := [0, 15, 30, 45]
 # Zoning cost per tile for low / medium / high density.
 const HOMES_COSTS := [40, 60, 100]
